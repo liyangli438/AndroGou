@@ -2,7 +2,7 @@ import type { CapacitorConfig } from '@capacitor/cli';
 
 const config: CapacitorConfig = {
   appId: 'io.github.echomusic.android',
-  appName: '安狗音乐',
+  appName: 'AndroGou',
   webDir: 'dist',
   bundledWebRuntime: false,
   server: {

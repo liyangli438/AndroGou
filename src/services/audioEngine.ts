@@ -9,9 +9,28 @@ type EngineCallbacks = {
   onNext?: () => void;
 };
 
+interface AndroidMediaBridge {
+  updateMediaState?: (
+    title: string,
+    artist: string,
+    album: string,
+    coverUrl: string,
+    isPlaying: boolean,
+    durationMs: number,
+    positionMs: number,
+  ) => void;
+}
+
+declare global {
+  interface Window {
+    __androgouMediaAction?: (action: string, valueMs?: number) => void;
+  }
+}
+
 /**
- * Pure Native HTML5 Audio Engine (No WebAudio CORS restrictions!)
- * Directly streams MP3 / OGG / FLAC / M4A / Hi-Res URLs from KuGou CDN with multi-URL failover.
+ * Pure Native HTML5 Audio Engine + Android Native MediaSession Bridge
+ * Directly streams MP3 / OGG / FLAC / M4A / Hi-Res URLs from KuGou CDN with multi-URL failover,
+ * and syncs real Android MediaSession + MediaStyle ForegroundService for lock-screen / HyperOS media pill.
  */
 class EchoAudioEngine {
   private audio: HTMLAudioElement;
@@ -19,11 +38,67 @@ class EchoAudioEngine {
   private candidateUrls: string[] = [];
   private candidateIndex = 0;
   private pendingStartTime = 0;
+  private currentTrack: Track | null = null;
 
   constructor() {
     this.audio = new Audio();
     this.audio.preload = 'auto';
     this.bindEvents();
+    this.bindNativeMediaActions();
+  }
+
+  private bindNativeMediaActions() {
+    if (typeof window === 'undefined') return;
+    window.__androgouMediaAction = (action: string, valueMs?: number) => {
+      switch (action) {
+        case 'play':
+          this.audio.play().catch(() => {});
+          break;
+        case 'pause':
+          this.audio.pause();
+          break;
+        case 'next':
+          this.callbacks.onNext?.();
+          break;
+        case 'prev':
+          this.callbacks.onPrev?.();
+          break;
+        case 'seek':
+          if (typeof valueMs === 'number' && Number.isFinite(valueMs)) {
+            this.seek(Math.max(0, valueMs / 1000));
+          }
+          break;
+      }
+    };
+  }
+
+  private syncNativeMediaState(isPlayingOverride?: boolean) {
+    if (typeof window === 'undefined' || !this.currentTrack) return;
+    const bridge = (window as unknown as { EchoAndroidBridge?: AndroidMediaBridge })
+      .EchoAndroidBridge;
+    if (!bridge?.updateMediaState) return;
+
+    const playing =
+      typeof isPlayingOverride === 'boolean' ? isPlayingOverride : !this.audio.paused;
+    const durSec =
+      Number.isFinite(this.audio.duration) && this.audio.duration > 0
+        ? this.audio.duration
+        : this.currentTrack.duration || 0;
+    const posSec = Number.isFinite(this.audio.currentTime) ? this.audio.currentTime : 0;
+
+    try {
+      bridge.updateMediaState(
+        this.currentTrack.title || '安狗音乐',
+        this.currentTrack.artist || '未知歌手',
+        this.currentTrack.album || '安狗音乐',
+        this.currentTrack.cover || '',
+        playing,
+        Math.round(durSec * 1000),
+        Math.round(posSec * 1000),
+      );
+    } catch {
+      // ignore bridge errors
+    }
   }
 
   private bindEvents() {
@@ -45,6 +120,7 @@ class EchoAudioEngine {
         this.audio.currentTime || 0,
         Number.isFinite(this.audio.duration) ? this.audio.duration : 0,
       );
+      this.syncNativeMediaState();
     });
 
     this.audio.addEventListener('ended', () => {
@@ -53,10 +129,12 @@ class EchoAudioEngine {
 
     this.audio.addEventListener('play', () => {
       this.callbacks.onPlayStateChange?.(true);
+      this.syncNativeMediaState(true);
     });
 
     this.audio.addEventListener('pause', () => {
       this.callbacks.onPlayStateChange?.(false);
+      this.syncNativeMediaState(false);
     });
 
     this.audio.addEventListener('error', () => {
@@ -93,11 +171,13 @@ class EchoAudioEngine {
     this.candidateUrls = list;
     this.candidateIndex = 0;
     this.pendingStartTime = resumeFromSec > 0 ? resumeFromSec : 0;
+    this.currentTrack = { ...track };
 
     // Never set crossOrigin on <audio> so direct CDN 302 redirects & streams always play natively!
     this.audio.removeAttribute('crossorigin');
     this.audio.src = list[0];
     this.updateMediaSession(track);
+    this.syncNativeMediaState(true);
 
     try {
       await this.audio.play();
@@ -145,6 +225,7 @@ class EchoAudioEngine {
   seek(seconds: number) {
     if (Number.isFinite(seconds) && seconds >= 0) {
       this.audio.currentTime = seconds;
+      this.syncNativeMediaState();
     }
   }
 
@@ -182,7 +263,7 @@ class EchoAudioEngine {
       navigator.mediaSession.metadata = new MediaMetadata({
         title: track.title,
         artist: track.artist,
-        album: track.album || 'EchoMusic',
+        album: track.album || '安狗音乐',
         artwork: track.cover
           ? [
               { src: track.cover, sizes: '256x256', type: 'image/jpeg' },

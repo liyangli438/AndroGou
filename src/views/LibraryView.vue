@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref } from 'vue';
+import { computed, ref, watch } from 'vue';
 import { useRouter } from 'vue-router';
 import {
   HardDriveDownload,
@@ -16,11 +16,23 @@ import {
   RotateCcw,
   CheckCircle2,
   AlertCircle,
+  ArrowUpDown,
+  ArrowUpNarrowWide,
+  ArrowDownWideNarrow,
 } from 'lucide-vue-next';
 import { useDownloadStore, type DownloadTask } from '@/stores/downloads';
 import { useLibraryStore } from '@/stores/library';
 import { usePlayerStore } from '@/stores/player';
 import { useSettingsStore } from '@/stores/settings';
+import {
+  TRACK_SORT_OPTIONS,
+  loadSavedSortPref,
+  saveSortPref,
+  sortDownloadTasks,
+  sortTracks,
+  type TrackSortKey,
+  type TrackSortOrder,
+} from '@/utils/trackSort';
 import SongRowCard from '@/components/SongRowCard.vue';
 import PlaylistDetailSheet from '@/components/PlaylistDetailSheet.vue';
 import ImportPlaylistModal from '@/components/ImportPlaylistModal.vue';
@@ -35,7 +47,20 @@ const downloads = useDownloadStore();
 const activeSection = ref<'history' | 'local'>(
   downloads.activeTasks.length > 0 ? 'local' : 'history',
 );
+const initialLibSort = loadSavedSortPref(`library:${activeSection.value}`);
+const listSortKey = ref<TrackSortKey>(initialLibSort.key);
+const listSortOrder = ref<TrackSortOrder>(initialLibSort.order);
 const playlistFilter = ref<'created' | 'collected'>('created');
+
+watch(activeSection, (sec) => {
+  const saved = loadSavedSortPref(`library:${sec}`);
+  listSortKey.value = saved.key;
+  listSortOrder.value = saved.order;
+});
+
+watch([listSortKey, listSortOrder], ([k, o]) => {
+  saveSortPref(`library:${activeSection.value}`, k, o);
+});
 const fileInputRef = ref<HTMLInputElement | null>(null);
 const scanningLocal = ref(false);
 
@@ -63,6 +88,22 @@ const filteredPlaylists = computed(() => {
 const totalLocalCount = computed(
   () => library.localTracks.length + downloads.completedTasks.length,
 );
+
+const sortedDownloadTasks = computed(() =>
+  sortDownloadTasks(downloads.tasks, listSortKey.value, listSortOrder.value),
+);
+
+const sortedLocalTracks = computed(() =>
+  sortTracks(library.localTracks, listSortKey.value, listSortOrder.value),
+);
+
+const sortedHistoryTracks = computed(() =>
+  sortTracks(library.history.slice(0, 50), listSortKey.value, listSortOrder.value),
+);
+
+function toggleListSortOrder() {
+  listSortOrder.value = listSortOrder.value === 'asc' ? 'desc' : 'asc';
+}
 
 function formatBytes(bytes: number): string {
   if (!bytes || bytes <= 0) return '';
@@ -289,6 +330,36 @@ async function handleCreatePlaylist() {
         </h3>
 
         <div class="flex items-center gap-2">
+          <!-- Track Sort Selector + Asc/Desc Toggle for Local Music & History -->
+          <div class="inline-flex items-center gap-1 rounded-xl echo-card px-2 py-1 text-xs echo-subtext">
+            <ArrowUpDown class="h-3 w-3 shrink-0 echo-accent-text" />
+            <select
+              v-model="listSortKey"
+              aria-label="曲目排序规则"
+              class="bg-transparent text-xs font-medium echo-text outline-none cursor-pointer"
+            >
+              <option
+                v-for="opt in TRACK_SORT_OPTIONS"
+                :key="opt.key"
+                :value="opt.key"
+                class="text-black"
+              >
+                {{ opt.label }}
+              </option>
+            </select>
+            <span class="opacity-30">|</span>
+            <button
+              type="button"
+              class="inline-flex items-center gap-0.5 text-xs font-semibold echo-accent-text active:scale-90 transition"
+              :title="listSortOrder === 'asc' ? '当前正序，点击切换倒序' : '当前倒序，点击切换正序'"
+              @click="toggleListSortOrder"
+            >
+              <ArrowUpNarrowWide v-if="listSortOrder === 'asc'" class="h-3.5 w-3.5" />
+              <ArrowDownWideNarrow v-else class="h-3.5 w-3.5" />
+              <span>{{ listSortOrder === 'asc' ? '正序' : '倒序' }}</span>
+            </button>
+          </div>
+
           <button
             v-if="activeSection === 'local'"
             type="button"
@@ -314,7 +385,7 @@ async function handleCreatePlaylist() {
       <!-- Local Tracks & Background Downloads -->
       <template v-if="activeSection === 'local'">
         <!-- Background Downloads List -->
-        <div v-if="downloads.tasks.length > 0" class="space-y-2">
+        <div v-if="sortedDownloadTasks.length > 0" class="space-y-2">
           <div class="flex items-center justify-between px-1">
             <span class="text-[11px] font-bold echo-subtext">
               后台下载（进行中 {{ downloads.activeTasks.length }} · 已完成 {{ downloads.completedTasks.length }}）
@@ -322,7 +393,7 @@ async function handleCreatePlaylist() {
           </div>
 
           <div
-            v-for="task in downloads.tasks"
+            v-for="task in sortedDownloadTasks"
             :key="task.id"
             class="echo-card rounded-2xl p-3 space-y-2 transition"
             :class="task.status === 'completed' ? 'cursor-pointer active:scale-[0.99]' : ''"
@@ -449,16 +520,16 @@ async function handleCreatePlaylist() {
         </div>
 
         <!-- Scanned Local Audio Tracks -->
-        <div v-if="library.localTracks.length > 0" class="space-y-2 pt-1">
+        <div v-if="sortedLocalTracks.length > 0" class="space-y-2 pt-1">
           <div class="px-1 text-[11px] font-bold echo-subtext">
-            手动导入的本地音频（{{ library.localTracks.length }} 首）
+            手动导入的本地音频（{{ sortedLocalTracks.length }} 首）
           </div>
           <SongRowCard
-            v-for="t in library.localTracks"
+            v-for="t in sortedLocalTracks"
             :key="t.id"
             :track="t"
             compact
-            @play="(tr) => player.playTrack(tr, library.localTracks)"
+            @play="(tr) => player.playTrack(tr, sortedLocalTracks)"
           />
         </div>
 
@@ -483,16 +554,16 @@ async function handleCreatePlaylist() {
 
       <!-- History List -->
       <template v-else>
-        <div v-if="library.history.length === 0" class="py-8 text-center text-xs echo-muted">
+        <div v-if="sortedHistoryTracks.length === 0" class="py-8 text-center text-xs echo-muted">
           还没有播放记录，去首页挑一首好歌吧 ~
         </div>
         <div v-else class="space-y-2 max-h-[360px] overflow-y-auto no-scrollbar">
           <SongRowCard
-            v-for="t in library.history.slice(0, 30)"
+            v-for="t in sortedHistoryTracks"
             :key="t.id"
             :track="t"
             compact
-            @play="(tr) => player.playTrack(tr, library.history)"
+            @play="(tr) => player.playTrack(tr, sortedHistoryTracks)"
           />
         </div>
       </template>
