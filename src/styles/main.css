@@ -1,0 +1,170 @@
+@import "tailwindcss";
+
+:root {
+  --bg-primary: #FAF6F2;
+  --bg-secondary: #F2ECE5;
+  --bg-card: #EAE2D8;
+  --bg-elevated: rgba(255, 252, 248, 0.88);
+  --border-subtle: rgba(60, 45, 30, 0.08);
+  --text-primary: #241F1B;
+  --text-secondary: #6F655C;
+  --text-muted: #9E9388;
+  --accent: #C87D4B;
+  --accent-soft: rgba(200, 125, 75, 0.15);
+  --vip-bg: #F4E3CE;
+  --vip-text: #B26827;
+  --sq-bg: #DCEEF8;
+  --sq-text: #2779A7;
+  --safe-top: env(safe-area-inset-top, 0px);
+  --safe-bottom: env(safe-area-inset-bottom, 0px);
+}
+
+html.dark {
+  --bg-primary: #11161F;
+  --bg-secondary: #181F2C;
+  --bg-card: #202938;
+  --bg-elevated: rgba(24, 31, 44, 0.9);
+  --border-subtle: rgba(255, 255, 255, 0.08);
+  --text-primary: #F4F6FA;
+  --text-secondary: #9BA6B8;
+  --text-muted: #667388;
+  --vip-bg: rgba(218, 150, 78, 0.2);
+  --vip-text: #F0AE67;
+  --sq-bg: rgba(56, 168, 228, 0.2);
+  --sq-text: #65C3F5;
+}
+
+* {
+  -webkit-tap-highlight-color: transparent;
+  box-sizing: border-box;
+}
+
+html,
+body,
+#app {
+  height: 100%;
+  width: 100%;
+  margin: 0;
+  padding: 0;
+  background-color: var(--bg-primary);
+  color: var(--text-primary);
+  font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "HarmonyOS Sans SC",
+    "MiSans", "Microsoft YaHei", system-ui, sans-serif;
+  transition: background-color 0.25s ease, color 0.25s ease;
+}
+
+/* Hide scrollbars cleanly on mobile views */
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+.no-scrollbar {
+  -ms-overflow-style: none;
+  scrollbar-width: none;
+}
+
+/* Subtle custom scrollbar where needed */
+::-webkit-scrollbar {
+  width: 4px;
+  height: 4px;
+}
+::-webkit-scrollbar-thumb {
+  background: var(--border-subtle);
+  border-radius: 9999px;
+}
+
+/* EchoMusic themed utility classes */
+.echo-bg {
+  background-color: var(--bg-primary);
+}
+.echo-surface {
+  background-color: var(--bg-secondary);
+}
+.echo-card {
+  background-color: var(--bg-card);
+  border: 1px solid var(--border-subtle);
+}
+.echo-glass {
+  background-color: var(--bg-elevated);
+  backdrop-filter: blur(20px);
+  -webkit-backdrop-filter: blur(20px);
+  border: 1px solid var(--border-subtle);
+}
+.echo-text {
+  color: var(--text-primary);
+}
+.echo-subtext {
+  color: var(--text-secondary);
+}
+.echo-muted {
+  color: var(--text-muted);
+}
+.echo-accent-bg {
+  background-color: var(--accent);
+}
+.echo-accent-soft {
+  background-color: var(--accent-soft);
+}
+.echo-accent-text {
+  color: var(--accent);
+}
+
+/* Floating Danmaku comments animation (inspired by EchoMusic lyric view) */
+@keyframes echo-danmaku {
+  from {
+    transform: translateX(100vw);
+  }
+  to {
+    transform: translateX(-120%);
+  }
+}
+
+.danmaku-item {
+  white-space: nowrap;
+  animation: echo-danmaku linear infinite;
+  will-change: transform;
+}
+
+/* Apple-Music-like Lyrics blur & active scale */
+.amll-line {
+  transition: transform 0.38s cubic-bezier(0.22, 1, 0.36, 1),
+    opacity 0.38s ease,
+    filter 0.38s ease;
+  transform-origin: left center;
+}
+.amll-line-inactive {
+  opacity: 0.38;
+  filter: blur(0.8px);
+  transform: scale(0.94);
+}
+.amll-line-near {
+  opacity: 0.62;
+  filter: blur(0.3px);
+  transform: scale(0.97);
+}
+.amll-line-active {
+  opacity: 1;
+  filter: blur(0px);
+  transform: scale(1.02);
+}
+
+/* Range input styling */
+input[type="range"].echo-slider {
+  -webkit-appearance: none;
+  appearance: none;
+  background: transparent;
+  cursor: pointer;
+}
+input[type="range"].echo-slider::-webkit-slider-runnable-track {
+  height: 4px;
+  border-radius: 999px;
+}
+input[type="range"].echo-slider::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 12px;
+  height: 12px;
+  border-radius: 50%;
+  background: #ffffff;
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.35);
+  margin-top: -4px;
+}
