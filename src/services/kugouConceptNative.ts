@@ -159,9 +159,17 @@ export async function sendSignedKuGouRequest<T = any>(opts: SignedRequestOptions
       method,
       url: fullUrl,
       headers: kgHeaders,
-      data: method === 'POST' ? (opts.data ?? '') : undefined,
+      // Send exact serialized bodyStr so Capacitor/JSONObject never reorders keys and breaks KuGou signature!
+      data: method === 'POST' ? bodyStr : undefined,
     });
-    return (typeof res.data === 'string' ? JSON.parse(res.data) : res.data) as T;
+    if (typeof res.data === 'string') {
+      try {
+        return JSON.parse(res.data) as T;
+      } catch {
+        return res.data as unknown as T;
+      }
+    }
+    return res.data as T;
   }
 
   const proxyUrl = `/__kg_proxy__?url=${encodeURIComponent(fullUrl)}`;
@@ -676,27 +684,49 @@ export async function checkNativeQrLogin(
  * 2. Native Mobile SMS Code Send & Verify Login
  */
 export async function sendNativeMobileCode(mobile: string): Promise<void> {
-  await ensureNativeConceptDfid();
-  const res = await sendSignedKuGouRequest({
-    baseURL: 'http://login.user.kugou.com',
-    url: '/v7/send_mobile_code',
-    method: 'POST',
-    data: {
-      businessid: 5,
-      mobile: mobile.trim(),
-      plat: 3,
-    },
-    encryptType: 'android',
-    isLite: true,
-  });
+  const payload = {
+    businessid: 5,
+    mobile: mobile.trim(),
+    plat: 3,
+  };
+
+  // Note: KuGou's /v7/send_mobile_code rejects unregistered/random dfid with error_code 20028 ("请先通过验证").
+  // Matching MakcRe/KuGouMusicApi captcha_sent.js, pass dfid='-' and try HTTPS loginserviceretry first with HTTP fallback.
+  let res: any;
+  try {
+    res = await sendSignedKuGouRequest({
+      baseURL: 'https://loginserviceretry.kugou.com',
+      url: '/v7/send_mobile_code',
+      method: 'POST',
+      data: payload,
+      encryptType: 'android',
+      isLite: true,
+      customDfid: '-',
+    });
+  } catch {
+    res = await sendSignedKuGouRequest({
+      baseURL: 'http://login.user.kugou.com',
+      url: '/v7/send_mobile_code',
+      method: 'POST',
+      data: payload,
+      encryptType: 'android',
+      isLite: true,
+      customDfid: '-',
+    });
+  }
 
   if (res?.status !== 1) {
-    throw new Error(
+    const serverMsg =
+      (typeof res?.data === 'string' && res.data.trim()) ||
       res?.data?.errmsg ||
-        res?.error_msg ||
-        (res?.error_code === 34172
-          ? '触发安全验证，建议优先使用「扫码登录」（免验证码秒登）'
-          : `发送失败 (${res?.error_code || '未知原因'})，建议使用扫码登录`),
+      res?.error_msg ||
+      '';
+    throw new Error(
+      res?.error_code === 34172 || res?.error_code === 20028
+        ? `${serverMsg || '触发安全验证'}，建议优先使用「扫码登录」（免验证码秒登）`
+        : serverMsg
+          ? `发送失败：${serverMsg}`
+          : `发送失败 (${res?.error_code || '未知原因'})，建议使用扫码登录`,
     );
   }
 }

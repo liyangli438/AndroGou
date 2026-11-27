@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue';
+import { computed, onBeforeUnmount, ref, watch } from 'vue';
 import {
   Cake,
   ChevronLeft,
@@ -19,6 +19,7 @@ import {
 import { getAlbumTracks, searchAlbums, searchSongs } from '@/services/kugouApi';
 import { usePlayerStore } from '@/stores/player';
 import { useSettingsStore } from '@/stores/settings';
+import { registerBackHandler } from '@/utils/backHandler';
 import SongRowCard from '@/components/SongRowCard.vue';
 import MiniPlayerBar from '@/components/MiniPlayerBar.vue';
 import PlaylistDetailSheet from '@/components/PlaylistDetailSheet.vue';
@@ -183,6 +184,8 @@ async function openAlbum(al: AlbumItem) {
   }
 }
 
+let unregisterBack: (() => void) | null = null;
+
 watch(
   () => player.activeArtistName,
   (name) => {
@@ -190,9 +193,83 @@ watch(
       activeTab.value = 'song';
       sortMode.value = 'hot';
       loadArtistData(name);
+      if (!unregisterBack) {
+        unregisterBack = registerBackHandler(() => {
+          player.closeArtist();
+          return true;
+        });
+      }
+    } else if (unregisterBack) {
+      unregisterBack();
+      unregisterBack = null;
     }
   },
+  { immediate: true },
 );
+
+onBeforeUnmount(() => {
+  unregisterBack?.();
+  unregisterBack = null;
+});
+
+// Interactive left-edge swipe-right gesture to close artist sheet
+const swipeOffsetX = ref(0);
+const isSwiping = ref(false);
+let touchStartX = 0;
+let touchStartY = 0;
+let touchStartTime = 0;
+let swipeTracking = false;
+
+function onTouchStart(e: TouchEvent) {
+  if (albumSheetOpen.value || e.touches.length !== 1) return;
+  const touch = e.touches[0];
+  if (touch.clientX <= 72) {
+    touchStartX = touch.clientX;
+    touchStartY = touch.clientY;
+    touchStartTime = Date.now();
+    swipeTracking = true;
+    isSwiping.value = false;
+    swipeOffsetX.value = 0;
+  } else {
+    swipeTracking = false;
+  }
+}
+
+function onTouchMove(e: TouchEvent) {
+  if (!swipeTracking || e.touches.length !== 1) return;
+  const touch = e.touches[0];
+  const dx = touch.clientX - touchStartX;
+  const dy = touch.clientY - touchStartY;
+
+  if (!isSwiping.value) {
+    if (Math.abs(dy) > 14 && Math.abs(dy) > Math.abs(dx)) {
+      swipeTracking = false;
+      return;
+    }
+    if (dx > 14 && dx > Math.abs(dy) * 1.4) {
+      isSwiping.value = true;
+    }
+  }
+
+  if (isSwiping.value) {
+    swipeOffsetX.value = Math.max(0, dx);
+  }
+}
+
+function onTouchEnd() {
+  if (!swipeTracking) return;
+  const elapsed = Math.max(Date.now() - touchStartTime, 1);
+  const velocity = swipeOffsetX.value / elapsed;
+  const shouldClose = isSwiping.value && (swipeOffsetX.value >= 90 || (swipeOffsetX.value >= 48 && velocity > 0.35));
+
+  swipeTracking = false;
+  isSwiping.value = false;
+  swipeOffsetX.value = 0;
+
+  if (shouldClose) {
+    player.closeArtist();
+  }
+}
 </script>
 
 <template>
@@ -211,7 +288,15 @@ watch(
       >
         <div
           class="relative flex flex-col h-full w-full max-w-[480px] echo-bg sm:border-x sm:border-black/5 dark:sm:border-white/5"
-          style="padding-top: var(--safe-top)"
+          :class="isSwiping ? '' : 'transition-transform duration-200 ease-out'"
+          :style="{
+            paddingTop: 'var(--safe-top)',
+            transform: swipeOffsetX > 0 ? `translateX(${swipeOffsetX}px)` : undefined,
+          }"
+          @touchstart.passive="onTouchStart"
+          @touchmove.passive="onTouchMove"
+          @touchend.passive="onTouchEnd"
+          @touchcancel.passive="onTouchEnd"
         >
           <!-- Top Bar -->
           <div class="flex items-center justify-between px-4 py-3 border-b border-black/5 dark:border-white/5 shrink-0">

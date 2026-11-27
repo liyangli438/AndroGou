@@ -1,11 +1,12 @@
 <script setup lang="ts">
-import { onMounted } from 'vue';
+import { onBeforeUnmount, onMounted } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
 import { App as CapApp } from '@capacitor/app';
 import { Compass, Disc3, Library, Settings2 } from 'lucide-vue-next';
 import { usePlayerStore } from '@/stores/player';
 import { useSettingsStore } from '@/stores/settings';
 import { useLibraryStore } from '@/stores/library';
+import { dispatchBackStack } from '@/utils/backHandler';
 import MiniPlayerBar from '@/components/MiniPlayerBar.vue';
 import FullPlayerModal from '@/components/FullPlayerModal.vue';
 import SoundQualitySheet from '@/components/SoundQualitySheet.vue';
@@ -28,6 +29,66 @@ const tabs = [
   { path: '/settings', label: '设置', icon: Settings2 },
 ];
 
+let lastRootBackAt = 0;
+
+function handleBackPress(allowMinimize = false): boolean {
+  if (player.pendingDownloadTrack) {
+    player.pendingDownloadTrack = null;
+    return true;
+  }
+  if (library.pendingAddTrack) {
+    library.pendingAddTrack = null;
+    return true;
+  }
+  if (player.showQualitySheet) {
+    player.showQualitySheet = false;
+    return true;
+  }
+  if (player.showCommentsSheet) {
+    player.showCommentsSheet = false;
+    return true;
+  }
+  if (player.showQueueSheet) {
+    player.showQueueSheet = false;
+    return true;
+  }
+  if (player.showFullPlayer) {
+    player.showFullPlayer = false;
+    return true;
+  }
+  // Dismiss topmost registered overlay/sheet (PlaylistDetailSheet, ImportPlaylistModal, ArtistDetailSheet, etc.)
+  if (dispatchBackStack()) {
+    return true;
+  }
+  if (player.activeArtistName) {
+    player.closeArtist();
+    return true;
+  }
+  if (route.path !== '/') {
+    router.push('/');
+    return true;
+  }
+  if (allowMinimize) {
+    const now = Date.now();
+    if (now - lastRootBackAt < 2000) {
+      lastRootBackAt = 0;
+      CapApp.minimizeApp();
+    } else {
+      lastRootBackAt = now;
+      player.showToast('再返回一次回到桌面', 1800);
+    }
+    return true;
+  }
+  return false;
+}
+
+function onKeyDown(e: KeyboardEvent) {
+  if (e.key !== 'Escape') return;
+  const tag = (e.target as HTMLElement | null)?.tagName;
+  if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
+  handleBackPress(false);
+}
+
 onMounted(() => {
   settings.applyDomTheme();
 
@@ -36,43 +97,15 @@ onMounted(() => {
     library.syncAllFromCloud(settings.userProfile).catch(() => {});
   }
 
-  CapApp.addListener('backButton', ({ canGoBack }) => {
-    if (player.pendingDownloadTrack) {
-      player.pendingDownloadTrack = null;
-      return;
-    }
-    if (library.pendingAddTrack) {
-      library.pendingAddTrack = null;
-      return;
-    }
-    if (player.showQualitySheet) {
-      player.showQualitySheet = false;
-      return;
-    }
-    if (player.showCommentsSheet) {
-      player.showCommentsSheet = false;
-      return;
-    }
-    if (player.showQueueSheet) {
-      player.showQueueSheet = false;
-      return;
-    }
-    if (player.showFullPlayer) {
-      player.showFullPlayer = false;
-      return;
-    }
-    if (player.activeArtistName) {
-      player.closeArtist();
-      return;
-    }
-    if (route.path !== '/') {
-      router.push('/');
-      return;
-    }
-    if (!canGoBack) {
-      CapApp.minimizeApp();
-    }
+  window.addEventListener('keydown', onKeyDown);
+
+  CapApp.addListener('backButton', () => {
+    handleBackPress(true);
   }).catch(() => {});
+});
+
+onBeforeUnmount(() => {
+  window.removeEventListener('keydown', onKeyDown);
 });
 </script>
 

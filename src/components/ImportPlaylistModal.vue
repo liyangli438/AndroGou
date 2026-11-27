@@ -1,17 +1,42 @@
 <script setup lang="ts">
-import { ref } from 'vue';
+import { onBeforeUnmount, ref, watch } from 'vue';
 import { X, Sparkles, Loader2 } from 'lucide-vue-next';
 import { importExternalPlaylist } from '@/services/kugouApi';
 import { useLibraryStore } from '@/stores/library';
 import { usePlayerStore } from '@/stores/player';
+import { registerBackHandler } from '@/utils/backHandler';
 
-defineProps<{
+const props = defineProps<{
   open: boolean;
 }>();
 
 const emit = defineEmits<{
   (e: 'close'): void;
 }>();
+
+let unregisterBack: (() => void) | null = null;
+watch(
+  () => props.open,
+  (isOpen) => {
+    if (isOpen) {
+      if (!unregisterBack) {
+        unregisterBack = registerBackHandler(() => {
+          emit('close');
+          return true;
+        });
+      }
+    } else if (unregisterBack) {
+      unregisterBack();
+      unregisterBack = null;
+    }
+  },
+  { immediate: true },
+);
+
+onBeforeUnmount(() => {
+  unregisterBack?.();
+  unregisterBack = null;
+});
 
 const library = useLibraryStore();
 const player = usePlayerStore();

@@ -51,6 +51,7 @@ let qrPollTimer: ReturnType<typeof setInterval> | null = null;
 const mobileInput = ref('');
 const captchaInput = ref('');
 const smsCooldown = ref(0);
+const sendingSms = ref(false);
 let cooldownTimer: ReturnType<typeof setInterval> | null = null;
 const loginBusy = ref(false);
 
@@ -135,11 +136,12 @@ onBeforeUnmount(() => {
 });
 
 async function handleSendCode() {
-  if (smsCooldown.value > 0) return;
+  if (smsCooldown.value > 0 || sendingSms.value) return;
   if (!/^1\d{10}$/.test(mobileInput.value.trim())) {
     player.showToast('请输入有效的 11 位手机号码');
     return;
   }
+  sendingSms.value = true;
   try {
     await sendLoginCaptcha(mobileInput.value.trim());
     player.showToast('📱 短信验证码已直接发送，请注意查收');
@@ -153,7 +155,9 @@ async function handleSendCode() {
       }
     }, 1000);
   } catch (err) {
-    player.showToast((err as Error)?.message || '发送验证码失败，推荐使用扫码登录');
+    player.showToast((err as Error)?.message || '发送验证码失败，推荐使用扫码登录', 4000);
+  } finally {
+    sendingSms.value = false;
   }
 }
 
@@ -462,11 +466,11 @@ async function handleTestServer() {
             />
             <button
               type="button"
-              :disabled="smsCooldown > 0"
+              :disabled="smsCooldown > 0 || sendingSms"
               class="rounded-xl echo-card px-3.5 py-2.5 text-xs font-semibold echo-accent-text shrink-0 disabled:opacity-50"
               @click="handleSendCode"
             >
-              {{ smsCooldown > 0 ? `${smsCooldown}s 后重发` : '获取验证码' }}
+              {{ sendingSms ? '发送中...' : smsCooldown > 0 ? `${smsCooldown}s 后重发` : '获取验证码' }}
             </button>
           </div>
           <div class="flex gap-2">

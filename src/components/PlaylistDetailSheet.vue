@@ -1,9 +1,10 @@
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue';
+import { computed, onBeforeUnmount, ref, watch } from 'vue';
 import { Play, X, Loader2, ArrowUpDown, ArrowUpNarrowWide, ArrowDownWideNarrow } from 'lucide-vue-next';
 import SongRowCard from '@/components/SongRowCard.vue';
 import MiniPlayerBar from '@/components/MiniPlayerBar.vue';
 import { usePlayerStore } from '@/stores/player';
+import { registerBackHandler } from '@/utils/backHandler';
 import {
   TRACK_SORT_OPTIONS,
   loadSavedSortPref,
@@ -66,6 +67,91 @@ function playAll() {
 function playSingle(track: Track) {
   player.playTrack(track, sortedTracks.value);
 }
+
+// Register into global LIFO back stack so Android system back / edge-swipe closes this sheet
+let unregisterBack: (() => void) | null = null;
+watch(
+  () => props.open,
+  (isOpen) => {
+    if (isOpen) {
+      if (!unregisterBack) {
+        unregisterBack = registerBackHandler(() => {
+          emit('close');
+          return true;
+        });
+      }
+    } else if (unregisterBack) {
+      unregisterBack();
+      unregisterBack = null;
+    }
+  },
+  { immediate: true },
+);
+
+onBeforeUnmount(() => {
+  unregisterBack?.();
+  unregisterBack = null;
+});
+
+// Interactive in-page left-edge swipe-right gesture to dismiss the sheet
+const swipeOffsetX = ref(0);
+const isSwiping = ref(false);
+let touchStartX = 0;
+let touchStartY = 0;
+let touchStartTime = 0;
+let swipeTracking = false;
+
+function onTouchStart(e: TouchEvent) {
+  if (e.touches.length !== 1) return;
+  const touch = e.touches[0];
+  if (touch.clientX <= 72) {
+    touchStartX = touch.clientX;
+    touchStartY = touch.clientY;
+    touchStartTime = Date.now();
+    swipeTracking = true;
+    isSwiping.value = false;
+    swipeOffsetX.value = 0;
+  } else {
+    swipeTracking = false;
+  }
+}
+
+function onTouchMove(e: TouchEvent) {
+  if (!swipeTracking || e.touches.length !== 1) return;
+  const touch = e.touches[0];
+  const dx = touch.clientX - touchStartX;
+  const dy = touch.clientY - touchStartY;
+
+  if (!isSwiping.value) {
+    if (Math.abs(dy) > 14 && Math.abs(dy) > Math.abs(dx)) {
+      // Vertical scroll dominates; cancel horizontal swipe
+      swipeTracking = false;
+      return;
+    }
+    if (dx > 14 && dx > Math.abs(dy) * 1.4) {
+      isSwiping.value = true;
+    }
+  }
+
+  if (isSwiping.value) {
+    swipeOffsetX.value = Math.max(0, dx);
+  }
+}
+
+function onTouchEnd() {
+  if (!swipeTracking) return;
+  const elapsed = Math.max(Date.now() - touchStartTime, 1);
+  const velocity = swipeOffsetX.value / elapsed; // px/ms
+  const shouldClose = isSwiping.value && (swipeOffsetX.value >= 90 || (swipeOffsetX.value >= 48 && velocity > 0.35));
+
+  swipeTracking = false;
+  isSwiping.value = false;
+  swipeOffsetX.value = 0;
+
+  if (shouldClose) {
+    emit('close');
+  }
+}
 </script>
 
 <template>
@@ -84,7 +170,15 @@ function playSingle(track: Track) {
       >
         <div
           class="relative flex flex-col h-full w-full max-w-[480px] echo-bg sm:border-x sm:border-black/5 dark:sm:border-white/5"
-          style="padding-top: var(--safe-top)"
+          :class="isSwiping ? '' : 'transition-transform duration-200 ease-out'"
+          :style="{
+            paddingTop: 'var(--safe-top)',
+            transform: swipeOffsetX > 0 ? `translateX(${swipeOffsetX}px)` : undefined,
+          }"
+          @touchstart.passive="onTouchStart"
+          @touchmove.passive="onTouchMove"
+          @touchend.passive="onTouchEnd"
+          @touchcancel.passive="onTouchEnd"
         >
           <!-- Header Bar -->
           <div class="flex items-center justify-between px-4 py-3 border-b border-black/5 dark:border-white/5 shrink-0">
