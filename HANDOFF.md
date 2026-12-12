@@ -4,12 +4,12 @@
 
 ## 1. 项目概览
 - **应用名称**：`AndroGou`（手机桌面纯英文显示，图标采用原版 EchoMusic 风格：纯白底 + 淡蓝双同心细圆环 + 黑字 `Andro` + 蓝字 `Gou` + 底部浅蓝横线）
-- **当前版本**：`v1.0.2` (`versionCode: 3`, `versionName: "1.0.2"`)
+- **当前版本**：`v1.0.3` (`versionCode: 4`, `versionName: "1.0.3"`)
 - **本地工程目录**：`D:\AndroGou`
 - **GitHub 仓库（公开）**：`https://github.com/liyangli438/AndroGou`
-- **最新 Release**：`https://github.com/liyangli438/AndroGou/releases/tag/v1.0.2`
-  - 正式签名版 APK：`AndroGou-v1.0.2-release-signed.apk`
-  - 调试版 APK：`AndroGou-v1.0.2-debug.apk`
+- **最新 Release**：`https://github.com/liyangli438/AndroGou/releases/tag/v1.0.3`
+  - 正式签名版 APK：`AndroGou-v1.0.3-release-signed.apk`
+  - 调试版 APK：`AndroGou-v1.0.3-debug.apk`
 - **技术栈**：Vue 3 + TypeScript + Tailwind CSS v4 + Pinia + Vue Router + Capacitor 7 (`@capacitor/android`, `@capacitor/app`, `@capacitor/filesystem`, `@capacitor/preferences`, `@capacitor/share`, `@capacitor/splash-screen`, `@capacitor/status-bar`) + GitHub Actions 云端自动打包（本机仅装有 Node.js，未装本地 JDK / Android SDK / Git）。
 
 ---
@@ -68,3 +68,4 @@ node --test tests/core.test.mjs
 - **省配额**：非明确要求时，不要擅自启动 `browser` 子代理做长流程测试，优先让用户在 `http://127.0.0.1:5173/` 本地预览验证。
 - **App 名称与图标**：保持纯英文 `AndroGou`，使用原版 EchoMusic 风格的 `Andro` + `Gou` 图标（白底淡蓝双圆环）。
 - **版本发包**：每次改动前端或 Android 代码后执行 `npm run cap:sync`，发新版本时同步递增 `android/app/build.gradle` 中的 `versionCode` / `versionName` 和 `.github/workflows/build-android.yml` 中的输出文件名。
+- **固定签名（已完成）**：已生成 30 年有效期的固定 PKCS#12 签名证书（alias `androgou`）并写入 GitHub Secrets（`ANDROID_KEYSTORE_BASE64`、`ANDROID_KEYSTORE_PASSWORD`、`ANDROID_KEY_ALIAS`、`ANDROID_KEY_PASSWORD`），同时已将私密备份 `AndroGou-Fixed-Signing-Keystore-PRIVATE.zip` 存至 Google 云端硬盘 `Antigravity_Backups`。从 `v1.0.3` 起所有后续版本均可直接覆盖安装、保留登录态与数据。

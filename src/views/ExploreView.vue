@@ -1,11 +1,10 @@
 <script setup lang="ts">
-import { onMounted, ref } from 'vue';
-import { Search, X, Flame, Clock, Trash2, Loader2 } from 'lucide-vue-next';
+import { onActivated, onMounted, ref } from 'vue';
+import { useRouter } from 'vue-router';
+import { ArrowLeft, Search, X, Clock, Trash2, Loader2 } from 'lucide-vue-next';
 import {
   getAlbumTracks,
   getPlaylistDetail,
-  getRankings,
-  getRankingTracks,
   searchAlbums,
   searchArtists,
   searchPlaylists,
@@ -14,25 +13,14 @@ import {
 import { usePlayerStore } from '@/stores/player';
 import SongRowCard from '@/components/SongRowCard.vue';
 import PlaylistDetailSheet from '@/components/PlaylistDetailSheet.vue';
-import type { AlbumItem, ArtistItem, Playlist, RankingItem, Track } from '@/types/music';
+import type { AlbumItem, ArtistItem, Playlist, Track } from '@/types/music';
 
+const router = useRouter();
 const player = usePlayerStore();
-
-const HOT_KEYWORDS = [
-  '周杰伦',
-  '林俊杰',
-  '陈奕迅',
-  '陶喆',
-  '纯音乐',
-  '邓紫棋',
-  '郭顶',
-  '国风',
-  '孙燕姿',
-  'CityPop',
-];
 
 const HISTORY_KEY = 'echo_search_history_v1';
 
+const inputRef = ref<HTMLInputElement | null>(null);
 const keyword = ref('');
 const activeTab = ref<'song' | 'playlist' | 'album' | 'artist'>('song');
 const isSearching = ref(false);
@@ -42,8 +30,6 @@ const songResults = ref<Track[]>([]);
 const playlistResults = ref<Playlist[]>([]);
 const albumResults = ref<AlbumItem[]>([]);
 const artistResults = ref<ArtistItem[]>([]);
-const rankings = ref<RankingItem[]>([]);
-const loadingRankings = ref(false);
 
 const searchHistory = ref<string[]>([]);
 try {
@@ -109,21 +95,7 @@ function switchTab(tab: 'song' | 'playlist' | 'album' | 'artist') {
 function resetSearch() {
   keyword.value = '';
   hasSearched.value = false;
-}
-
-async function openRanking(r: RankingItem) {
-  sheetTitle.value = r.name;
-  sheetSubtitle.value = r.updateFrequency;
-  sheetCover.value = r.cover;
-  sheetTracks.value = [];
-  sheetOpen.value = true;
-  sheetLoading.value = true;
-  try {
-    const res = await getRankingTracks(r.rankId);
-    sheetTracks.value = res.tracks;
-  } finally {
-    sheetLoading.value = false;
-  }
+  inputRef.value?.focus();
 }
 
 async function openPlaylist(pl: Playlist) {
@@ -155,27 +127,36 @@ async function openAlbum(al: AlbumItem) {
   }
 }
 
-onMounted(async () => {
-  loadingRankings.value = true;
-  try {
-    rankings.value = await getRankings();
-  } finally {
-    loadingRankings.value = false;
-  }
+onMounted(() => {
+  if (!hasSearched.value) inputRef.value?.focus();
+});
+
+onActivated(() => {
+  if (!hasSearched.value) inputRef.value?.focus();
 });
 </script>
 
 <template>
-  <div class="px-4 pt-3 pb-8 space-y-5">
-    <!-- Search Input Bar -->
-    <form class="flex items-center gap-2" @submit.prevent="runSearch()">
+  <div class="px-5 pt-5 pb-8 space-y-6">
+    <!-- Minimal Editorial Search Header -->
+    <form class="flex items-center gap-2.5" @submit.prevent="runSearch()">
+      <button
+        type="button"
+        class="p-2 echo-subtext hover:echo-text shrink-0 active:scale-90 transition"
+        title="返回"
+        @click="router.push('/')"
+      >
+        <ArrowLeft class="h-[18px] w-[18px]" :stroke-width="1.8" />
+      </button>
+
       <div class="relative flex-1">
-        <Search class="absolute left-3.5 top-1/2 -translate-y-1/2 h-4 w-4 echo-muted" />
+        <Search class="absolute left-3.5 top-1/2 -translate-y-1/2 h-4 w-4 echo-muted" :stroke-width="1.7" />
         <input
+          ref="inputRef"
           v-model="keyword"
           type="search"
-          placeholder="搜索歌曲、歌单、专辑、歌手..."
-          class="w-full rounded-2xl echo-card pl-10 pr-9 py-2.5 text-sm echo-text outline-none focus:ring-2 focus:ring-[var(--accent)]"
+          placeholder="搜索音乐、歌手、歌单、歌词..."
+          class="w-full rounded-full echo-tonal pl-10 pr-9 py-2.5 text-[13px] echo-text outline-none focus:ring-1 focus:ring-black/20 dark:focus:ring-white/25 transition"
         />
         <button
           v-if="keyword"
@@ -186,26 +167,26 @@ onMounted(async () => {
           <X class="h-4 w-4" />
         </button>
       </div>
+
       <button
         type="submit"
-        class="rounded-2xl px-4 py-2.5 text-sm font-semibold text-white echo-accent-bg shrink-0 active:scale-95 transition"
+        class="rounded-full px-4 py-2.5 text-[12px] font-medium echo-ink-btn shrink-0 active:scale-95 transition"
       >
         搜索
       </button>
     </form>
 
-    <!-- Discovery Hub when not searching -->
+    <!-- Pure Search Idle State: Recent Searches Only -->
     <template v-if="!hasSearched">
-      <!-- Search History -->
-      <section v-if="searchHistory.length > 0" class="space-y-2.5">
-        <div class="flex items-center justify-between">
+      <section v-if="searchHistory.length > 0" class="space-y-3">
+        <div class="flex items-center justify-between px-0.5">
           <div class="flex items-center gap-1.5 text-xs font-semibold echo-subtext">
             <Clock class="h-3.5 w-3.5" />
             <span>最近搜索</span>
           </div>
           <button
             type="button"
-            class="p-1 echo-muted"
+            class="p-1 echo-muted hover:opacity-80"
             title="清空历史"
             @click="clearSearchHistory"
           >
@@ -217,7 +198,7 @@ onMounted(async () => {
             v-for="item in searchHistory"
             :key="item"
             type="button"
-            class="rounded-xl echo-card px-3 py-1.5 text-xs echo-text active:scale-95 transition"
+            class="rounded-full echo-card px-3.5 py-1.5 text-xs font-medium echo-text active:scale-95 transition"
             @click="runSearch(item)"
           >
             {{ item }}
@@ -225,77 +206,15 @@ onMounted(async () => {
         </div>
       </section>
 
-      <!-- Hot Search Pills -->
-      <section class="space-y-2.5">
-        <div class="flex items-center gap-1.5 text-xs font-semibold echo-subtext">
-          <Flame class="h-3.5 w-3.5 echo-accent-text" />
-          <span>热门探索</span>
-        </div>
-        <div class="flex flex-wrap gap-2">
-          <button
-            v-for="(kw, idx) in HOT_KEYWORDS"
-            :key="kw"
-            type="button"
-            class="rounded-xl echo-card px-3 py-1.5 text-xs font-medium echo-text flex items-center gap-1.5 active:scale-95 transition"
-            @click="runSearch(kw)"
-          >
-            <span
-              class="text-[11px] font-bold"
-              :class="idx < 3 ? 'echo-accent-text' : 'echo-muted'"
-            >
-              {{ idx + 1 }}
-            </span>
-            <span>{{ kw }}</span>
-          </button>
-        </div>
-      </section>
-
-      <!-- Full Rankings Matrix -->
-      <section class="space-y-3">
-        <h2 class="text-base font-bold echo-text">官方巅峰榜单</h2>
-        <div v-if="loadingRankings" class="py-10 flex justify-center">
-          <Loader2 class="h-6 w-6 animate-spin echo-accent-text" />
-        </div>
-        <div v-else class="space-y-2.5">
-          <div
-            v-for="r in rankings.slice(0, 10)"
-            :key="r.rankId"
-            class="echo-card rounded-2xl p-3 flex items-center gap-3.5 cursor-pointer active:scale-[0.985] transition"
-            @click="openRanking(r)"
-          >
-            <img
-              :src="r.cover"
-              :alt="r.name"
-              loading="lazy"
-              class="h-16 w-16 rounded-xl object-cover shrink-0"
-              @error="(e) => ((e.target as HTMLImageElement).src = '/logo.png')"
-            />
-            <div class="min-w-0 flex-1">
-              <div class="flex items-center justify-between">
-                <h3 class="text-sm font-bold echo-text truncate">{{ r.name }}</h3>
-                <span class="text-[10px] echo-muted shrink-0">{{ r.updateFrequency }}</span>
-              </div>
-              <div v-if="r.topPreview?.length" class="mt-1.5 space-y-0.5">
-                <p
-                  v-for="(line, i) in r.topPreview"
-                  :key="i"
-                  class="text-xs echo-subtext truncate"
-                >
-                  <span class="font-semibold echo-text mr-1">{{ i + 1 }}.</span>{{ line }}
-                </p>
-              </div>
-              <p v-else class="mt-1 text-xs echo-subtext line-clamp-1">
-                点击查看完整榜单热门曲目
-              </p>
-            </div>
-          </div>
-        </div>
-      </section>
+      <div v-else class="py-20 text-center space-y-2">
+        <Search class="h-7 w-7 mx-auto echo-muted opacity-40" />
+        <p class="text-xs echo-muted">输入歌曲、歌手、专辑或歌单名称</p>
+      </div>
     </template>
 
     <!-- Multi-dimensional Search Results -->
     <template v-else>
-      <div class="flex items-center gap-2 border-b border-black/5 dark:border-white/5 pb-2">
+      <div class="flex items-center gap-5 border-b echo-hairline pb-2.5">
         <button
           v-for="t in [
             { id: 'song', label: '单曲' },
@@ -305,21 +224,25 @@ onMounted(async () => {
           ]"
           :key="t.id"
           type="button"
-          class="rounded-xl px-3.5 py-1.5 text-xs font-semibold transition"
+          class="relative text-[13px] transition pb-0.5"
           :class="
             activeTab === t.id
-              ? 'echo-accent-bg text-white'
-              : 'echo-card echo-subtext'
+              ? 'echo-text font-semibold'
+              : 'echo-muted hover:echo-subtext'
           "
           @click="switchTab(t.id as any)"
         >
           {{ t.label }}
+          <span
+            v-if="activeTab === t.id"
+            class="absolute -bottom-[11px] left-0 right-0 h-[2px] rounded-full bg-[var(--ink)]"
+          ></span>
         </button>
       </div>
 
       <div v-if="isSearching" class="py-16 flex flex-col items-center echo-subtext">
-        <Loader2 class="h-7 w-7 animate-spin echo-accent-text" />
-        <span class="mt-2 text-xs">正在检索「{{ keyword }}」...</span>
+        <Loader2 class="h-6 w-6 animate-spin echo-accent-text" />
+        <span class="mt-2.5 text-xs">正在搜索「{{ keyword }}」...</span>
       </div>
 
       <!-- Songs Tab -->
@@ -331,7 +254,7 @@ onMounted(async () => {
           :index="idx"
           @play="(t) => player.playTrack(t, songResults)"
         />
-        <p v-if="songResults.length === 0" class="py-12 text-center text-sm echo-muted">
+        <p v-if="songResults.length === 0" class="py-12 text-center text-xs echo-muted">
           未找到匹配的单曲
         </p>
       </div>
@@ -341,7 +264,7 @@ onMounted(async () => {
         <div
           v-for="pl in playlistResults"
           :key="pl.id"
-          class="echo-card rounded-2xl p-2.5 flex items-center gap-3 cursor-pointer active:scale-[0.99]"
+          class="echo-card rounded-2xl p-2.5 flex items-center gap-3 cursor-pointer active:scale-[0.99] transition"
           @click="openPlaylist(pl)"
         >
           <img
@@ -364,7 +287,7 @@ onMounted(async () => {
         <div
           v-for="al in albumResults"
           :key="al.albumId"
-          class="echo-card rounded-2xl p-2.5 cursor-pointer active:scale-[0.98]"
+          class="echo-card rounded-2xl p-2.5 cursor-pointer active:scale-[0.98] transition"
           @click="openAlbum(al)"
         >
           <img
@@ -373,7 +296,7 @@ onMounted(async () => {
             alt="album"
             @error="(e) => ((e.target as HTMLImageElement).src = '/logo.png')"
           />
-          <h4 class="mt-2 text-xs font-bold echo-text truncate">{{ al.name }}</h4>
+          <h4 class="mt-2 text-xs font-semibold echo-text truncate">{{ al.name }}</h4>
           <p class="text-[11px] echo-subtext truncate">
             {{ al.singerName }} {{ al.publishTime ? '· ' + al.publishTime : '' }}
           </p>
@@ -385,7 +308,7 @@ onMounted(async () => {
         <div
           v-for="ar in artistResults"
           :key="ar.name"
-          class="echo-card rounded-2xl p-3 flex items-center gap-3 cursor-pointer"
+          class="echo-card rounded-2xl p-3 flex items-center gap-3 cursor-pointer active:scale-[0.99] transition"
           @click="player.openArtist(ar.name)"
         >
           <img
@@ -394,8 +317,8 @@ onMounted(async () => {
             alt="artist"
           />
           <div class="flex-1 min-w-0">
-            <h4 class="text-sm font-bold echo-text truncate">{{ ar.name }}</h4>
-            <p class="text-xs echo-subtext">点击查看热门代表作</p>
+            <h4 class="text-sm font-semibold echo-text truncate">{{ ar.name }}</h4>
+            <p class="text-xs echo-subtext">查看歌手主页</p>
           </div>
         </div>
       </div>

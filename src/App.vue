@@ -2,7 +2,7 @@
 import { onBeforeUnmount, onMounted } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
 import { App as CapApp } from '@capacitor/app';
-import { Compass, Disc3, Library, Settings2 } from 'lucide-vue-next';
+import { Disc3, Library, Settings2 } from 'lucide-vue-next';
 import { usePlayerStore } from '@/stores/player';
 import { useSettingsStore } from '@/stores/settings';
 import { useLibraryStore } from '@/stores/library';
@@ -23,8 +23,7 @@ const settings = useSettingsStore();
 const library = useLibraryStore();
 
 const tabs = [
-  { path: '/', label: '推荐', icon: Disc3 },
-  { path: '/explore', label: '探索', icon: Compass },
+  { path: '/', label: '首页', icon: Disc3 },
   { path: '/library', label: '音乐库', icon: Library },
   { path: '/settings', label: '设置', icon: Settings2 },
 ];
@@ -146,22 +145,35 @@ onBeforeUnmount(() => {
         <MiniPlayerBar />
 
         <nav
-          class="echo-glass border-t border-black/5 dark:border-white/5 px-3 py-1.5 grid grid-cols-4"
+          class="bg-[var(--bg-elevated)] backdrop-blur-2xl border-t echo-hairline px-8 pt-2 pb-1.5 grid grid-cols-3"
         >
           <button
             v-for="tab in tabs"
             :key="tab.path"
             type="button"
-            class="flex flex-col items-center justify-center py-1 rounded-2xl transition active:scale-95"
-            :class="route.path === tab.path ? 'echo-accent-text' : 'echo-muted'"
+            class="relative flex flex-col items-center justify-center py-1 transition active:scale-95"
+            :class="
+              (route.path === tab.path || (tab.path === '/' && (route.path === '/explore' || route.path === '/fm')))
+                ? 'echo-text'
+                : 'echo-muted'
+            "
             @click="router.push(tab.path)"
           >
             <component
               :is="tab.icon"
-              class="h-5 w-5"
-              :stroke-width="route.path === tab.path ? 2.4 : 1.9"
+              class="h-[20px] w-[20px] transition-transform"
+              :stroke-width="
+                (route.path === tab.path || (tab.path === '/' && (route.path === '/explore' || route.path === '/fm')))
+                  ? 2.1
+                  : 1.55
+              "
             />
-            <span class="mt-0.5 text-[11px] font-semibold">{{ tab.label }}</span>
+            <span class="mt-1 text-[10px] font-medium tracking-[0.04em]">{{ tab.label }}</span>
+            <span
+              v-if="route.path === tab.path || (tab.path === '/' && (route.path === '/explore' || route.path === '/fm'))"
+              class="mt-0.5 h-[3px] w-[3px] rounded-full echo-accent-bg"
+            ></span>
+            <span v-else class="mt-0.5 h-[3px] w-[3px]"></span>
           </button>
         </nav>
       </div>

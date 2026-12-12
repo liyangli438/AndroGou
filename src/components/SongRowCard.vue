@@ -45,16 +45,21 @@ function handleQueueAdd() {
 
 <template>
   <div
-    class="group flex items-center gap-3 rounded-2xl p-2.5 transition-all active:scale-[0.985] cursor-pointer"
-    :class="isCurrent ? 'echo-accent-soft' : 'echo-card hover:opacity-95'"
+    class="group flex items-center gap-3 px-2 py-2.5 rounded-2xl transition-colors active:scale-[0.99] cursor-pointer"
+    :class="isCurrent ? 'echo-accent-soft' : 'hover:bg-black/[0.025] dark:hover:bg-white/[0.03]'"
     @click="emit('play', track)"
   >
-    <div v-if="typeof index === 'number'" class="w-5 text-center text-xs font-semibold echo-muted">
+    <div
+      v-if="typeof index === 'number'"
+      class="w-5 text-center text-[11px] font-medium tabular-nums echo-muted shrink-0"
+    >
       <span v-if="isCurrent" class="echo-accent-text font-bold">♪</span>
       <span v-else>{{ index + 1 }}</span>
     </div>
 
-    <div class="relative h-12 w-12 shrink-0 overflow-hidden rounded-xl bg-black/10">
+    <div
+      class="relative h-11 w-11 shrink-0 overflow-hidden rounded-[10px] bg-black/5 dark:bg-white/5 ring-1 ring-black/[0.05] dark:ring-white/[0.08]"
+    >
       <img
         :src="track.cover || '/logo.png'"
         :alt="track.title"
@@ -66,10 +71,10 @@ function handleQueueAdd() {
         v-if="isCurrent && player.isPlaying"
         class="absolute inset-0 flex items-center justify-center bg-black/35"
       >
-        <div class="flex items-end gap-0.5 h-3.5">
-          <span class="w-0.5 bg-white rounded-full animate-pulse h-2.5"></span>
-          <span class="w-0.5 bg-white rounded-full animate-bounce h-3.5"></span>
+        <div class="flex items-end gap-0.5 h-3">
           <span class="w-0.5 bg-white rounded-full animate-pulse h-2"></span>
+          <span class="w-0.5 bg-white rounded-full animate-bounce h-3"></span>
+          <span class="w-0.5 bg-white rounded-full animate-pulse h-1.5"></span>
         </div>
       </div>
     </div>
@@ -77,42 +82,40 @@ function handleQueueAdd() {
     <div class="min-w-0 flex-1">
       <div class="flex items-center gap-1.5">
         <span
-          class="truncate text-sm font-semibold"
-          :class="isCurrent ? 'echo-accent-text' : 'echo-text'"
+          class="truncate text-[14px] font-medium tracking-tight"
+          :class="isCurrent ? 'echo-accent-text font-semibold' : 'echo-text'"
         >
           {{ track.title }}
         </span>
         <span
           v-if="track.source === 'local'"
-          class="shrink-0 rounded px-1.5 py-0.5 text-[10px] font-bold bg-emerald-500/15 text-emerald-600 dark:text-emerald-400"
+          class="shrink-0 rounded px-1 py-0.5 text-[9px] font-semibold bg-emerald-500/12 text-emerald-600 dark:text-emerald-400 leading-none"
         >
           LOCAL
         </span>
         <span
           v-if="track.isVip"
-          class="shrink-0 rounded px-1.5 py-0.5 text-[10px] font-bold leading-none"
-          style="background-color: var(--vip-bg); color: var(--vip-text)"
+          class="shrink-0 rounded px-1 py-0.5 text-[9px] font-semibold leading-none border echo-hairline echo-subtext"
         >
           VIP
         </span>
         <span
           v-if="track.hasSq || track.hasHq"
-          class="shrink-0 rounded px-1.5 py-0.5 text-[10px] font-bold leading-none"
-          style="background-color: var(--sq-bg); color: var(--sq-text)"
+          class="shrink-0 rounded px-1 py-0.5 text-[9px] font-semibold leading-none echo-tonal echo-subtext"
         >
           {{ track.hasSq ? 'SQ' : 'HQ' }}
         </span>
       </div>
-      <div class="mt-0.5 truncate text-xs echo-subtext">
+      <div class="mt-0.5 truncate text-[12px] echo-muted">
         <template v-for="(name, aIdx) in artistNames" :key="name + '-' + aIdx">
           <button
             type="button"
-            class="hover:underline hover:text-[var(--accent)] active:opacity-70 transition"
+            class="hover:underline hover:echo-text active:opacity-70 transition"
             @click.stop="player.openArtist(name)"
           >
             {{ name }}
           </button>
-          <span v-if="aIdx < artistNames.length - 1" class="mx-1 opacity-60">/</span>
+          <span v-if="aIdx < artistNames.length - 1" class="mx-1 opacity-50">/</span>
         </template>
         <template v-if="!compact && track.album"> · {{ track.album }}</template>
       </div>
@@ -121,37 +124,37 @@ function handleQueueAdd() {
     <div class="flex items-center gap-0.5 shrink-0" @click.stop>
       <button
         type="button"
-        class="p-2 rounded-full transition-colors active:scale-90"
-        :class="isFav ? 'text-rose-500' : 'echo-muted hover:opacity-80'"
+        class="p-1.5 rounded-full transition-colors active:scale-90"
+        :class="isFav ? 'text-rose-500' : 'echo-muted hover:echo-text'"
         title="我最喜爱"
         @click="library.toggleFavorite(track)"
       >
-        <Heart class="h-4 w-4" :fill="isFav ? 'currentColor' : 'none'" />
+        <Heart class="h-[15px] w-[15px]" :stroke-width="1.7" :fill="isFav ? 'currentColor' : 'none'" />
       </button>
       <button
         type="button"
-        class="p-2 rounded-full echo-muted hover:opacity-80 active:scale-90"
+        class="p-1.5 rounded-full echo-muted hover:echo-text active:scale-90"
         title="收藏到歌单"
         @click="library.pendingAddTrack = track"
       >
-        <FolderPlus class="h-4 w-4" />
+        <FolderPlus class="h-[15px] w-[15px]" :stroke-width="1.7" />
       </button>
       <button
         v-if="track.source !== 'local'"
         type="button"
-        class="p-1.5 rounded-full echo-muted hover:opacity-80 active:scale-90"
+        class="p-1.5 rounded-full echo-muted hover:echo-text active:scale-90"
         title="下载歌曲"
         @click="player.openDownload(track)"
       >
-        <Download class="h-4 w-4" />
+        <Download class="h-[15px] w-[15px]" :stroke-width="1.7" />
       </button>
       <button
         type="button"
-        class="p-1.5 rounded-full echo-muted hover:opacity-80 active:scale-90"
+        class="p-1.5 rounded-full echo-muted hover:echo-text active:scale-90"
         title="加入播放队列"
         @click="handleQueueAdd"
       >
-        <ListPlus class="h-4 w-4" />
+        <ListPlus class="h-[15px] w-[15px]" :stroke-width="1.7" />
       </button>
     </div>
   </div>

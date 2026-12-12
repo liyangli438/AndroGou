@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue';
-import { useRouter } from 'vue-router';
+import { useRoute, useRouter } from 'vue-router';
 import {
   HardDriveDownload,
   History,
@@ -16,16 +16,12 @@ import {
   RotateCcw,
   CheckCircle2,
   AlertCircle,
-  ArrowUpDown,
-  ArrowUpNarrowWide,
-  ArrowDownWideNarrow,
 } from 'lucide-vue-next';
 import { useDownloadStore, type DownloadTask } from '@/stores/downloads';
 import { useLibraryStore } from '@/stores/library';
 import { usePlayerStore } from '@/stores/player';
 import { useSettingsStore } from '@/stores/settings';
 import {
-  TRACK_SORT_OPTIONS,
   loadSavedSortPref,
   saveSortPref,
   sortDownloadTasks,
@@ -34,18 +30,33 @@ import {
   type TrackSortOrder,
 } from '@/utils/trackSort';
 import SongRowCard from '@/components/SongRowCard.vue';
+import TrackSortControl from '@/components/TrackSortControl.vue';
 import PlaylistDetailSheet from '@/components/PlaylistDetailSheet.vue';
 import ImportPlaylistModal from '@/components/ImportPlaylistModal.vue';
 import type { Playlist, Track } from '@/types/music';
 
+const route = useRoute();
 const router = useRouter();
 const library = useLibraryStore();
 const player = usePlayerStore();
 const settings = useSettingsStore();
 const downloads = useDownloadStore();
 
+const initialTabFromQuery = route.query.tab === 'local' || route.query.tab === 'history'
+  ? route.query.tab
+  : null;
+
 const activeSection = ref<'history' | 'local'>(
-  downloads.activeTasks.length > 0 ? 'local' : 'history',
+  initialTabFromQuery || (downloads.activeTasks.length > 0 ? 'local' : 'history'),
+);
+
+watch(
+  () => route.query.tab,
+  (tab) => {
+    if (tab === 'local' || tab === 'history') {
+      activeSection.value = tab;
+    }
+  },
 );
 const initialLibSort = loadSavedSortPref(`library:${activeSection.value}`);
 const listSortKey = ref<TrackSortKey>(initialLibSort.key);
@@ -100,10 +111,6 @@ const sortedLocalTracks = computed(() =>
 const sortedHistoryTracks = computed(() =>
   sortTracks(library.history.slice(0, 50), listSortKey.value, listSortOrder.value),
 );
-
-function toggleListSortOrder() {
-  listSortOrder.value = listSortOrder.value === 'asc' ? 'desc' : 'asc';
-}
 
 function formatBytes(bytes: number): string {
   if (!bytes || bytes <= 0) return '';
@@ -218,54 +225,37 @@ async function handleCreatePlaylist() {
 </script>
 
 <template>
-  <div class="px-4 pt-3 pb-8 space-y-5">
-    <!-- User Profile Card + Cloud Sync Trigger -->
-    <div class="echo-card rounded-3xl p-4 flex items-center justify-between gap-2">
-      <div
-        class="flex items-center gap-3.5 min-w-0 flex-1 cursor-pointer"
-        @click="router.push('/settings')"
-      >
-        <img
-          :src="settings.userProfile?.avatar || '/logo.png'"
-          alt="avatar"
-          class="h-14 w-14 rounded-2xl object-cover shadow-xs shrink-0"
-          @error="(e) => ((e.target as HTMLImageElement).src = '/logo.png')"
-        />
-        <div class="min-w-0">
-          <div class="flex items-center gap-2">
-            <h2 class="text-base font-bold echo-text truncate">
-              {{ settings.userProfile?.nickname || 'Echo 概念听友' }}
-            </h2>
-            <span
-              class="rounded px-1.5 py-0.5 text-[10px] font-bold shrink-0"
-              style="background-color: var(--vip-bg); color: var(--vip-text)"
-            >
-              {{ settings.userProfile?.vipTypeLabel || '未登录' }}
-            </span>
-          </div>
-          <p class="mt-1 text-xs echo-subtext truncate">
-            {{
-              settings.userProfile
-                ? `UID: ${settings.userProfile.userid} · 云歌单与红心已打通`
-                : '点击立即免配置扫码登录，同步云端红心与歌单'
-            }}
-          </p>
-        </div>
+  <div class="px-5 pt-5 pb-8 space-y-6">
+    <!-- Editorial Minimal Header -->
+    <header class="flex items-end justify-between gap-3">
+      <div>
+        <div class="text-[10px] font-medium tracking-[0.16em] echo-muted uppercase">LIBRARY</div>
+        <h1 class="mt-0.5 text-[26px] font-semibold tracking-tight echo-text leading-none">
+          音乐库
+        </h1>
       </div>
 
       <button
         v-if="settings.userProfile"
         type="button"
         :disabled="library.syncingCloud"
-        class="inline-flex items-center gap-1 rounded-xl echo-accent-soft px-3 py-2 text-xs font-bold echo-accent-text shrink-0 active:scale-95 transition"
+        class="inline-flex items-center gap-1.5 rounded-full echo-tonal px-3.5 py-1.5 text-[12px] font-medium echo-text shrink-0 active:scale-95 transition"
         title="立即从云端刷新"
         @click="handleManualSync"
       >
-        <RefreshCw class="h-3.5 w-3.5" :class="{ 'animate-spin': library.syncingCloud }" />
+        <RefreshCw class="h-3.5 w-3.5" :class="{ 'animate-spin': library.syncingCloud }" :stroke-width="1.7" />
         <span>{{ library.syncingCloud ? '同步中' : '同步云端' }}</span>
       </button>
-      <ChevronRight v-else class="h-4 w-4 echo-muted shrink-0" />
-    </div>
+      <button
+        v-else
+        type="button"
+        class="inline-flex items-center gap-1 rounded-full echo-tonal px-3.5 py-1.5 text-[12px] font-medium echo-subtext shrink-0 active:scale-95 transition"
+        @click="router.push('/settings')"
+      >
+        <span>登录同步</span>
+        <ChevronRight class="h-3.5 w-3.5" />
+      </button>
+    </header>
 
     <!-- Hidden File Picker for Local Audio Scanning -->
     <input
@@ -277,27 +267,23 @@ async function handleCreatePlaylist() {
       @change="onFilesSelected"
     />
 
-    <!-- 2 Quick Library Switcher Cards (本地音乐 | 播放历史) -->
-    <div class="grid grid-cols-2 gap-2.5">
+    <!-- Minimal Monochrome Segmented Switcher (本地音乐 | 播放历史) -->
+    <div class="grid grid-cols-2 gap-3">
       <button
         type="button"
-        class="relative rounded-2xl p-3 text-left transition"
-        :class="
-          activeSection === 'local'
-            ? 'echo-accent-bg text-white shadow-sm'
-            : 'echo-card echo-text'
-        "
+        class="relative rounded-[20px] p-4 text-left transition active:scale-[0.98]"
+        :class="activeSection === 'local' ? 'echo-ink-btn shadow-md' : 'echo-card echo-text'"
         @click="activeSection = 'local'"
       >
         <span
           v-if="downloads.activeTasks.length > 0"
-          class="absolute top-2 right-2 rounded-full px-1.5 py-0.5 text-[10px] font-extrabold bg-emerald-500 text-white animate-pulse"
+          class="absolute top-3.5 right-3.5 rounded-full px-1.5 py-0.5 text-[10px] font-semibold bg-emerald-500 text-white animate-pulse"
         >
           {{ downloads.activeTasks.length }}
         </span>
-        <HardDriveDownload class="h-5 w-5 mb-1.5" />
-        <div class="text-xs font-bold">本地音乐</div>
-        <div class="text-[11px] opacity-80">
+        <HardDriveDownload class="h-[18px] w-[18px] mb-3" :stroke-width="1.7" />
+        <div class="text-[14px] font-semibold tracking-tight">本地音乐</div>
+        <div class="mt-0.5 text-[11px] tabular-nums opacity-65">
           {{
             downloads.activeTasks.length > 0
               ? `下载中 ${downloads.activeTasks.length} 首`
@@ -308,75 +294,48 @@ async function handleCreatePlaylist() {
 
       <button
         type="button"
-        class="rounded-2xl p-3 text-left transition"
-        :class="
-          activeSection === 'history'
-            ? 'echo-accent-bg text-white shadow-sm'
-            : 'echo-card echo-text'
-        "
+        class="rounded-[20px] p-4 text-left transition active:scale-[0.98]"
+        :class="activeSection === 'history' ? 'echo-ink-btn shadow-md' : 'echo-card echo-text'"
         @click="activeSection = 'history'"
       >
-        <History class="h-5 w-5 mb-1.5" />
-        <div class="text-xs font-bold">播放历史</div>
-        <div class="text-[11px] opacity-80">{{ library.history.length }} 首</div>
+        <History class="h-[18px] w-[18px] mb-3" :stroke-width="1.7" />
+        <div class="text-[14px] font-semibold tracking-tight">播放历史</div>
+        <div class="mt-0.5 text-[11px] tabular-nums opacity-65">{{ library.history.length }} 首</div>
       </button>
     </div>
 
-    <!-- Active Library Section List -->
-    <section class="rounded-3xl echo-surface p-3.5 space-y-3">
-      <div class="flex items-center justify-between">
-        <h3 class="text-sm font-bold echo-text">
-          {{ activeSection === 'local' ? '本地音乐与下载管理' : '最近听歌足迹' }}
+    <!-- Borderless Active Library Section List -->
+    <section class="space-y-3">
+      <div class="flex items-center justify-between gap-2 pb-1 border-b echo-hairline">
+        <h3 class="text-[13px] font-semibold tracking-[0.02em] echo-subtext">
+          {{ activeSection === 'local' ? '本地音频与下载' : '最近播放足迹' }}
         </h3>
 
         <div class="flex items-center gap-2">
-          <!-- Track Sort Selector + Asc/Desc Toggle for Local Music & History -->
-          <div class="inline-flex items-center gap-1 rounded-xl echo-card px-2 py-1 text-xs echo-subtext">
-            <ArrowUpDown class="h-3 w-3 shrink-0 echo-accent-text" />
-            <select
-              v-model="listSortKey"
-              aria-label="曲目排序规则"
-              class="bg-transparent text-xs font-medium echo-text outline-none cursor-pointer"
-            >
-              <option
-                v-for="opt in TRACK_SORT_OPTIONS"
-                :key="opt.key"
-                :value="opt.key"
-                class="text-black"
-              >
-                {{ opt.label }}
-              </option>
-            </select>
-            <span class="opacity-30">|</span>
-            <button
-              type="button"
-              class="inline-flex items-center gap-0.5 text-xs font-semibold echo-accent-text active:scale-90 transition"
-              :title="listSortOrder === 'asc' ? '当前正序，点击切换倒序' : '当前倒序，点击切换正序'"
-              @click="toggleListSortOrder"
-            >
-              <ArrowUpNarrowWide v-if="listSortOrder === 'asc'" class="h-3.5 w-3.5" />
-              <ArrowDownWideNarrow v-else class="h-3.5 w-3.5" />
-              <span>{{ listSortOrder === 'asc' ? '正序' : '倒序' }}</span>
-            </button>
-          </div>
+          <!-- Custom Frosted Glass Sort Popover -->
+          <TrackSortControl
+            v-model:sort-key="listSortKey"
+            v-model:sort-order="listSortOrder"
+            align="right"
+          />
 
           <button
             v-if="activeSection === 'local'"
             type="button"
-            class="inline-flex items-center gap-1 rounded-xl px-3 py-1.5 text-xs font-semibold text-white echo-accent-bg active:scale-95 transition"
+            class="inline-flex items-center gap-1 rounded-full px-3 py-1 text-[11px] font-medium echo-ink-btn active:scale-95 transition"
             @click="triggerLocalScan"
           >
-            <Plus class="h-3.5 w-3.5" />
-            <span>{{ scanningLocal ? '解析中...' : '扫描本地音频' }}</span>
+            <Plus class="h-3 w-3" />
+            <span>{{ scanningLocal ? '解析中...' : '扫描' }}</span>
           </button>
 
           <button
             v-if="activeSection === 'history' && library.history.length > 0"
             type="button"
-            class="inline-flex items-center gap-1 rounded-xl px-2.5 py-1 text-xs echo-muted"
+            class="inline-flex items-center gap-1 px-2 py-1 text-[11px] echo-muted hover:echo-text"
             @click="library.clearHistory()"
           >
-            <Trash2 class="h-3.5 w-3.5" />
+            <Trash2 class="h-3 w-3" />
             清空
           </button>
         </div>

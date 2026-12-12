@@ -1,12 +1,12 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, ref, watch } from 'vue';
-import { Play, X, Loader2, ArrowUpDown, ArrowUpNarrowWide, ArrowDownWideNarrow } from 'lucide-vue-next';
+import { Play, X, Loader2 } from 'lucide-vue-next';
 import SongRowCard from '@/components/SongRowCard.vue';
 import MiniPlayerBar from '@/components/MiniPlayerBar.vue';
+import TrackSortControl from '@/components/TrackSortControl.vue';
 import { usePlayerStore } from '@/stores/player';
 import { registerBackHandler } from '@/utils/backHandler';
 import {
-  TRACK_SORT_OPTIONS,
   loadSavedSortPref,
   saveSortPref,
   sortTracks,
@@ -53,10 +53,6 @@ watch([sortKey, sortOrder], ([k, o]) => {
 });
 
 const sortedTracks = computed(() => sortTracks(props.tracks, sortKey.value, sortOrder.value));
-
-function toggleSortOrder() {
-  sortOrder.value = sortOrder.value === 'asc' ? 'desc' : 'asc';
-}
 
 function playAll() {
   if (sortedTracks.value.length > 0) {
@@ -181,77 +177,52 @@ function onTouchEnd() {
           @touchcancel.passive="onTouchEnd"
         >
           <!-- Header Bar -->
-          <div class="flex items-center justify-between px-4 py-3 border-b border-black/5 dark:border-white/5 shrink-0">
-            <span class="text-sm font-semibold echo-subtext truncate max-w-[80%]">{{ title }}</span>
+          <div class="flex items-center justify-between px-5 py-3 border-b echo-hairline shrink-0">
+            <span class="text-[13px] font-semibold echo-subtext truncate max-w-[80%]">{{ title }}</span>
             <button
               type="button"
-              class="h-8 w-8 rounded-full echo-card flex items-center justify-center echo-text active:scale-90 transition"
+              class="h-8 w-8 rounded-full echo-tonal flex items-center justify-center echo-text active:scale-90 transition"
               @click="emit('close')"
             >
-              <X class="h-4 w-4" />
+              <X class="h-4 w-4" :stroke-width="1.8" />
             </button>
           </div>
 
           <!-- Hero Card -->
-          <div class="px-4 py-4 flex items-center gap-4 echo-surface shrink-0">
+          <div class="px-5 py-4 flex items-center gap-4 border-b echo-hairline shrink-0">
             <img
               :src="cover || tracks[0]?.cover || '/logo.png'"
-              class="h-24 w-24 rounded-2xl object-cover shadow-md shrink-0"
+              class="h-[88px] w-[88px] rounded-[18px] object-cover shadow-md ring-1 ring-black/[0.06] dark:ring-white/[0.08] shrink-0"
               alt="cover"
               @error="(e) => ((e.target as HTMLImageElement).src = '/logo.png')"
             />
             <div class="min-w-0 flex-1">
-              <h2 class="text-lg font-bold echo-text line-clamp-2">{{ title }}</h2>
-              <p v-if="subtitle" class="mt-1 text-xs echo-subtext line-clamp-2">{{ subtitle }}</p>
+              <h2 class="text-[18px] font-semibold tracking-tight echo-text line-clamp-2">{{ title }}</h2>
+              <p v-if="subtitle" class="mt-1 text-xs echo-muted line-clamp-2">{{ subtitle }}</p>
               <div class="mt-3 flex items-center gap-2 flex-wrap">
                 <button
                   type="button"
                   :disabled="sortedTracks.length === 0"
-                  class="inline-flex items-center gap-1.5 rounded-full px-4 py-1.5 text-xs font-semibold text-white echo-accent-bg shadow-sm disabled:opacity-40 active:scale-95 transition"
+                  class="inline-flex items-center gap-1.5 rounded-full px-3.5 py-1.5 text-xs font-medium echo-ink-btn shadow-xs disabled:opacity-40 active:scale-95 transition"
                   @click="playAll"
                 >
                   <Play class="h-3.5 w-3.5 fill-current" />
-                  播放全部 ({{ sortedTracks.length }})
+                  <span class="tabular-nums">播放全部 ({{ sortedTracks.length }})</span>
                 </button>
 
-                <!-- Track Sort Selector + Asc/Desc Toggle -->
-                <div
+                <!-- Custom Frosted Glass Sort Popover -->
+                <TrackSortControl
                   v-if="tracks.length > 1"
-                  class="inline-flex items-center gap-1 rounded-full echo-card px-2.5 py-1 text-xs echo-subtext"
-                >
-                  <ArrowUpDown class="h-3 w-3 shrink-0 echo-accent-text" />
-                  <select
-                    v-model="sortKey"
-                    aria-label="曲目排序规则"
-                    class="bg-transparent text-xs font-medium echo-text outline-none cursor-pointer pr-0.5"
-                  >
-                    <option
-                      v-for="opt in TRACK_SORT_OPTIONS"
-                      :key="opt.key"
-                      :value="opt.key"
-                      class="text-black"
-                    >
-                      {{ opt.label }}
-                    </option>
-                  </select>
-                  <span class="opacity-30">|</span>
-                  <button
-                    type="button"
-                    class="inline-flex items-center gap-0.5 text-xs font-semibold echo-accent-text active:scale-90 transition"
-                    :title="sortOrder === 'asc' ? '当前正序，点击切换倒序' : '当前倒序，点击切换正序'"
-                    @click="toggleSortOrder"
-                  >
-                    <ArrowUpNarrowWide v-if="sortOrder === 'asc'" class="h-3.5 w-3.5" />
-                    <ArrowDownWideNarrow v-else class="h-3.5 w-3.5" />
-                    <span>{{ sortOrder === 'asc' ? '正序' : '倒序' }}</span>
-                  </button>
-                </div>
+                  v-model:sort-key="sortKey"
+                  v-model:sort-order="sortOrder"
+                  align="left"
+                />
               </div>
             </div>
           </div>
 
           <!-- Track List -->
-          <div class="flex-1 overflow-y-auto px-4 py-3 space-y-2 pb-6">
+          <div class="flex-1 overflow-y-auto px-3 py-2 divide-y divide-black/[0.04] dark:divide-white/[0.05] pb-6">
             <div v-if="loading" class="flex flex-col items-center justify-center py-16 echo-subtext">
               <Loader2 class="h-7 w-7 animate-spin echo-accent-text" />
               <span class="mt-2 text-xs">正在同步曲目列表...</span>
