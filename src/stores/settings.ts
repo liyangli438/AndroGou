@@ -33,10 +33,9 @@ export const useSettingsStore = defineStore('settings', () => {
       const saved = JSON.parse(raw);
       if (saved.themeMode) themeMode.value = saved.themeMode;
       if (saved.accentId) accentId.value = saved.accentId;
-      if (saved.apiMode) {
-        apiMode.value = saved.apiMode === 'direct' ? 'native' : saved.apiMode;
-      }
-      if (typeof saved.serverUrl === 'string') serverUrl.value = saved.serverUrl;
+      // Always use built-in native engine by default
+      apiMode.value = 'native';
+      serverUrl.value = '';
       if (saved.soundQuality) soundQuality.value = saved.soundQuality;
       if (typeof saved.showTranslation === 'boolean') showTranslation.value = saved.showTranslation;
       if (typeof saved.showDanmaku === 'boolean') showDanmaku.value = saved.showDanmaku;

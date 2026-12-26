@@ -1,28 +1,26 @@
 <script setup lang="ts">
 import { onBeforeUnmount, ref, watch } from 'vue';
 import {
-  Server,
-  Palette,
-  Sliders,
   UserCheck,
-  Clock,
   CheckCircle2,
   Gift,
   LogOut,
-  Wifi,
   QrCode,
   Smartphone,
   KeyRound,
   RefreshCw,
   CloudDownload,
-  ChevronDown,
   ExternalLink,
+  Sun,
+  Moon,
+  Monitor,
+  Check,
+  ChevronRight,
 } from 'lucide-vue-next';
 import {
   claimDailyConceptVip,
   loginByCellphone,
   sendLoginCaptcha,
-  testServerConnection,
 } from '@/services/kugouApi';
 import {
   checkNativeQrLogin,
@@ -59,12 +57,26 @@ const loginBusy = ref(false);
 const manualToken = ref('');
 const manualUserId = ref('');
 
-// Advanced Optional External Server Collapsible
-const showAdvancedServer = ref(false);
-const testingServer = ref(false);
-const serverStatusMsg = ref('');
-const serverStatusOk = ref(false);
 const syncingCloud = ref(false);
+
+const QUALITY_TIERS = [
+  { id: '128', label: 'SD' },
+  { id: '320', label: 'HQ' },
+  { id: 'flac', label: 'SQ' },
+  { id: 'high', label: 'Hi-Res' },
+] as const;
+
+const SLEEP_OPTIONS = [0, 15, 30, 45, 60] as const;
+
+function getQualityTierIndex(): number {
+  const idx = QUALITY_TIERS.findIndex((q) => q.id === settings.soundQuality);
+  return idx >= 0 ? idx : 1;
+}
+
+function getSleepOptionIndex(): number {
+  const idx = SLEEP_OPTIONS.findIndex((m) => m === settings.sleepTimerMinutes);
+  return idx >= 0 ? idx : 0;
+}
 
 function stopQrPolling() {
   if (qrPollTimer) {
@@ -245,20 +257,6 @@ function logout() {
   settings.userProfile = null;
   library.resetCloudCollections();
   player.showToast('已退出当前账号');
-}
-
-async function handleTestServer() {
-  if (!settings.serverUrl.trim()) {
-    serverStatusOk.value = false;
-    serverStatusMsg.value = '请先填写外部 KuGouMusicApi 地址';
-    return;
-  }
-  testingServer.value = true;
-  serverStatusMsg.value = '正在测试连通性...';
-  const res = await testServerConnection(settings.serverUrl);
-  testingServer.value = false;
-  serverStatusOk.value = res.ok;
-  serverStatusMsg.value = res.message;
 }
 </script>
 
@@ -517,93 +515,123 @@ async function handleTestServer() {
       </template>
     </section>
 
-    <!-- 2. Theme & Custom Accent Color -->
-    <section class="rounded-3xl echo-surface p-4 space-y-4">
-      <div class="flex items-center gap-2">
-        <Palette class="h-4 w-4 echo-accent-text" />
-        <h2 class="text-sm font-bold echo-text">极致美学 · 外观与主题色</h2>
+    <!-- 2. Minimalist Appearance & Accent Palette -->
+    <section class="echo-card rounded-[24px] p-4 space-y-4">
+      <div class="flex items-center justify-between">
+        <h2 class="text-[13px] font-semibold tracking-[0.02em] echo-text">外观</h2>
+        <span class="text-[11px] echo-muted">
+          {{
+            settings.themeMode === 'light'
+              ? '浅色'
+              : settings.themeMode === 'dark'
+                ? '深色'
+                : '跟随系统'
+          }}
+        </span>
       </div>
 
-      <div class="grid grid-cols-3 gap-2">
+      <!-- Segmented Sliding Control (Light / Dark / System) -->
+      <div class="relative grid grid-cols-3 rounded-2xl echo-tonal p-1">
+        <div
+          class="pointer-events-none absolute top-1 bottom-1 left-1 w-[calc((100%-8px)/3)] rounded-[13px] bg-[var(--bg-card)] shadow-[0_1px_4px_rgba(0,0,0,0.08)] dark:shadow-[0_2px_8px_rgba(0,0,0,0.45)] transition-transform duration-300"
+          :style="{
+            transform: `translate3d(${
+              settings.themeMode === 'light' ? 0 : settings.themeMode === 'dark' ? 100 : 200
+            }%, 0, 0)`,
+            transitionTimingFunction: 'cubic-bezier(0.22, 1, 0.36, 1)',
+          }"
+        ></div>
+
         <button
-          v-for="m in [
-            { id: 'light', label: '暖砂概念白' },
-            { id: 'dark', label: '深邃夜空黑' },
-            { id: 'system', label: '跟随系统' },
-          ]"
-          :key="m.id"
           type="button"
-          class="rounded-xl py-2 text-xs font-semibold transition"
-          :class="
-            settings.themeMode === m.id
-              ? 'echo-accent-bg text-white shadow-xs'
-              : 'echo-card echo-subtext'
-          "
-          @click="settings.themeMode = m.id as any"
+          class="relative z-10 flex items-center justify-center gap-1.5 py-2 text-[12px] font-medium transition-colors duration-200"
+          :class="settings.themeMode === 'light' ? 'echo-text' : 'echo-muted'"
+          @click="settings.themeMode = 'light'"
         >
-          {{ m.label }}
+          <Sun class="h-3.5 w-3.5" :stroke-width="1.8" />
+          <span>浅色</span>
+        </button>
+
+        <button
+          type="button"
+          class="relative z-10 flex items-center justify-center gap-1.5 py-2 text-[12px] font-medium transition-colors duration-200"
+          :class="settings.themeMode === 'dark' ? 'echo-text' : 'echo-muted'"
+          @click="settings.themeMode = 'dark'"
+        >
+          <Moon class="h-3.5 w-3.5" :stroke-width="1.8" />
+          <span>深色</span>
+        </button>
+
+        <button
+          type="button"
+          class="relative z-10 flex items-center justify-center gap-1.5 py-2 text-[12px] font-medium transition-colors duration-200"
+          :class="settings.themeMode === 'system' ? 'echo-text' : 'echo-muted'"
+          @click="settings.themeMode = 'system'"
+        >
+          <Monitor class="h-3.5 w-3.5" :stroke-width="1.8" />
+          <span>自动</span>
         </button>
       </div>
 
-      <div>
-        <span class="text-xs echo-subtext block mb-2">概念主题色</span>
-        <div class="grid grid-cols-3 gap-2">
-          <button
-            v-for="preset in ACCENT_PRESETS"
-            :key="preset.id"
-            type="button"
-            class="flex items-center gap-2 rounded-xl echo-card px-2.5 py-2 text-xs font-medium echo-text border transition"
-            :style="
+      <!-- Pure Minimalist Accent Swatch Dots (No Text) -->
+      <div class="pt-3 border-t echo-hairline flex items-center justify-between px-1">
+        <button
+          v-for="preset in ACCENT_PRESETS"
+          :key="preset.id"
+          type="button"
+          :aria-label="preset.name"
+          :title="preset.name"
+          class="relative h-7 w-7 rounded-full flex items-center justify-center transition-all duration-200 active:scale-90"
+          :style="{
+            backgroundColor: preset.color,
+            boxShadow:
               settings.accentId === preset.id
-                ? { borderColor: preset.color, backgroundColor: preset.soft }
-                : {}
-            "
-            @click="settings.accentId = preset.id"
-          >
-            <span
-              class="h-4 w-4 rounded-full shrink-0"
-              :style="{ backgroundColor: preset.color }"
-            ></span>
-            <span class="truncate">{{ preset.name }}</span>
-          </button>
-        </div>
+                ? `0 0 0 2px var(--bg-card), 0 0 0 4px ${preset.color}`
+                : 'inset 0 1px 2px rgba(255,255,255,0.28), 0 1px 3px rgba(0,0,0,0.12)',
+            transform: settings.accentId === preset.id ? 'scale(1.06)' : 'scale(1)',
+          }"
+          @click="settings.accentId = preset.id"
+        >
+          <Check
+            v-if="settings.accentId === preset.id"
+            class="h-3.5 w-3.5 text-white drop-shadow-xs"
+            :stroke-width="2.6"
+          />
+        </button>
       </div>
     </section>
 
-    <!-- 3. Audio Quality, Equalizer & Playback Preferences -->
-    <section class="rounded-3xl echo-surface p-4 space-y-3.5">
-      <div class="flex items-center gap-2">
-        <Sliders class="h-4 w-4 echo-accent-text" />
-        <h2 class="text-sm font-bold echo-text">音频引擎与歌词偏好</h2>
-      </div>
-
-      <div>
-        <div class="flex items-center justify-between mb-1.5">
-          <span class="text-xs echo-subtext">默认播放音质偏好</span>
+    <!-- 3. Minimalist Playback, Audio Quality & Preferences -->
+    <section class="echo-card rounded-[24px] p-4 space-y-4">
+      <!-- Quality Header + Segmented Slider -->
+      <div class="space-y-2.5">
+        <div class="flex items-center justify-between">
+          <h2 class="text-[13px] font-semibold tracking-[0.02em] echo-text">播放与音质</h2>
           <button
             type="button"
-            class="text-xs font-semibold echo-accent-text"
+            class="inline-flex items-center gap-0.5 text-[11px] font-medium echo-muted hover:echo-text transition"
             @click="player.openQualitySelector()"
           >
-            打开七档音质选择 &gt;
+            <span>全部七档</span>
+            <ChevronRight class="h-3.5 w-3.5" />
           </button>
         </div>
-        <div class="grid grid-cols-4 gap-1.5">
+
+        <div class="relative grid grid-cols-4 rounded-2xl echo-tonal p-1">
+          <div
+            class="pointer-events-none absolute top-1 bottom-1 left-1 w-[calc((100%-8px)/4)] rounded-[13px] bg-[var(--bg-card)] shadow-[0_1px_4px_rgba(0,0,0,0.08)] dark:shadow-[0_2px_8px_rgba(0,0,0,0.45)] transition-transform duration-300"
+            :style="{
+              transform: `translate3d(${getQualityTierIndex() * 100}%, 0, 0)`,
+              transitionTimingFunction: 'cubic-bezier(0.22, 1, 0.36, 1)',
+            }"
+          ></div>
+
           <button
-            v-for="q in [
-              { id: '128', label: '标准 SD' },
-              { id: '320', label: '高品质 HQ' },
-              { id: 'flac', label: '无损 SQ' },
-              { id: 'high', label: 'Hi-Res' },
-            ]"
+            v-for="q in QUALITY_TIERS"
             :key="q.id"
             type="button"
-            class="rounded-xl py-2 text-xs font-semibold transition"
-            :class="
-              settings.soundQuality === q.id
-                ? 'echo-accent-bg text-white'
-                : 'echo-card echo-subtext'
-            "
+            class="relative z-10 py-2 text-[12px] font-medium transition-colors duration-200"
+            :class="settings.soundQuality === q.id ? 'echo-text font-semibold' : 'echo-muted'"
             @click="settings.soundQuality = q.id as any"
           >
             {{ q.label }}
@@ -611,122 +639,92 @@ async function handleTestServer() {
         </div>
       </div>
 
-      <label class="flex items-center justify-between py-1 cursor-pointer">
-        <span class="text-xs font-semibold echo-text">显示双语歌词翻译</span>
-        <input
-          v-model="settings.showTranslation"
-          type="checkbox"
-          class="accent-[var(--accent)] h-4 w-4"
-        />
-      </label>
-
-      <label class="flex items-center justify-between py-1 cursor-pointer">
-        <span class="text-xs font-semibold echo-text">全屏歌词顶部热评弹幕</span>
-        <input
-          v-model="settings.showDanmaku"
-          type="checkbox"
-          class="accent-[var(--accent)] h-4 w-4"
-        />
-      </label>
-
-      <!-- Sleep Timer -->
-      <div class="pt-1">
-        <div class="flex items-center justify-between mb-1.5">
-          <span class="text-xs font-semibold echo-text flex items-center gap-1.5">
-            <Clock class="h-3.5 w-3.5 echo-accent-text" />
-            睡眠定时关闭
+      <!-- Minimal iOS-style Toggle Switches -->
+      <div class="divide-y divide-black/[0.05] dark:divide-white/[0.06] border-t echo-hairline">
+        <button
+          type="button"
+          role="switch"
+          :aria-checked="settings.showTranslation"
+          class="w-full py-3 flex items-center justify-between text-left active:opacity-80 transition"
+          @click="settings.showTranslation = !settings.showTranslation"
+        >
+          <span class="text-[13px] font-medium echo-text">双语歌词翻译</span>
+          <span
+            class="relative inline-flex h-[24px] w-[42px] shrink-0 items-center rounded-full transition-colors duration-250"
+            :class="settings.showTranslation ? 'echo-ink-btn' : 'bg-black/12 dark:bg-white/15'"
+          >
+            <span
+              class="h-[18px] w-[18px] rounded-full shadow-xs transition-transform duration-250"
+              :class="
+                settings.showTranslation
+                  ? 'translate-x-[21px] bg-[var(--ink-inverse)]'
+                  : 'translate-x-[3px] bg-white dark:bg-white/85'
+              "
+              style="transition-timing-function: cubic-bezier(0.22, 1, 0.36, 1)"
+            ></span>
           </span>
-          <span v-if="settings.sleepRemainingSec > 0" class="text-xs echo-accent-text font-mono">
+        </button>
+
+        <button
+          type="button"
+          role="switch"
+          :aria-checked="settings.showDanmaku"
+          class="w-full py-3 flex items-center justify-between text-left active:opacity-80 transition"
+          @click="settings.showDanmaku = !settings.showDanmaku"
+        >
+          <span class="text-[13px] font-medium echo-text">全屏热评弹幕</span>
+          <span
+            class="relative inline-flex h-[24px] w-[42px] shrink-0 items-center rounded-full transition-colors duration-250"
+            :class="settings.showDanmaku ? 'echo-ink-btn' : 'bg-black/12 dark:bg-white/15'"
+          >
+            <span
+              class="h-[18px] w-[18px] rounded-full shadow-xs transition-transform duration-250"
+              :class="
+                settings.showDanmaku
+                  ? 'translate-x-[21px] bg-[var(--ink-inverse)]'
+                  : 'translate-x-[3px] bg-white dark:bg-white/85'
+              "
+              style="transition-timing-function: cubic-bezier(0.22, 1, 0.36, 1)"
+            ></span>
+          </span>
+        </button>
+      </div>
+
+      <!-- Sleep Timer Segmented Control -->
+      <div class="pt-3 border-t echo-hairline space-y-2.5">
+        <div class="flex items-center justify-between">
+          <span class="text-[13px] font-medium echo-text">睡眠定时</span>
+          <span
+            v-if="settings.sleepRemainingSec > 0"
+            class="text-[11px] font-mono tabular-nums echo-accent-text"
+          >
             剩余 {{ Math.floor(settings.sleepRemainingSec / 60) }}:{{
               String(settings.sleepRemainingSec % 60).padStart(2, '0')
             }}
           </span>
+          <span v-else class="text-[11px] echo-muted">未开启</span>
         </div>
-        <div class="grid grid-cols-5 gap-1.5">
+
+        <div class="relative grid grid-cols-5 rounded-2xl echo-tonal p-1">
+          <div
+            class="pointer-events-none absolute top-1 bottom-1 left-1 w-[calc((100%-8px)/5)] rounded-[13px] bg-[var(--bg-card)] shadow-[0_1px_4px_rgba(0,0,0,0.08)] dark:shadow-[0_2px_8px_rgba(0,0,0,0.45)] transition-transform duration-300"
+            :style="{
+              transform: `translate3d(${getSleepOptionIndex() * 100}%, 0, 0)`,
+              transitionTimingFunction: 'cubic-bezier(0.22, 1, 0.36, 1)',
+            }"
+          ></div>
+
           <button
-            v-for="m in [0, 15, 30, 45, 60]"
+            v-for="m in SLEEP_OPTIONS"
             :key="m"
             type="button"
-            class="rounded-xl py-1.5 text-xs font-medium transition"
-            :class="
-              settings.sleepTimerMinutes === m
-                ? 'echo-accent-bg text-white'
-                : 'echo-card echo-subtext'
-            "
+            class="relative z-10 py-1.5 text-[11px] font-medium tabular-nums transition-colors duration-200"
+            :class="settings.sleepTimerMinutes === m ? 'echo-text font-semibold' : 'echo-muted'"
             @click="player.setSleepTimer(m)"
           >
             {{ m === 0 ? '关闭' : `${m}分` }}
           </button>
         </div>
-      </div>
-    </section>
-
-    <!-- 4. Collapsible Optional External Server (Advanced Users Only) -->
-    <section class="rounded-3xl echo-surface p-4 space-y-3">
-      <button
-        type="button"
-        class="w-full flex items-center justify-between text-left"
-        @click="showAdvancedServer = !showAdvancedServer"
-      >
-        <div class="flex items-center gap-2">
-          <Server class="h-4 w-4 echo-muted" />
-          <div>
-            <h2 class="text-xs font-bold echo-text">高级选项：自定义外部服务端（可选，默认无需配置）</h2>
-            <p class="text-[11px] echo-muted">当前已默认启用「内置概念版签名引擎」，开箱即可直接登录</p>
-          </div>
-        </div>
-        <ChevronDown
-          class="h-4 w-4 echo-muted transition-transform"
-          :class="{ 'rotate-180': showAdvancedServer }"
-        />
-      </button>
-
-      <div v-if="showAdvancedServer" class="pt-2 space-y-3 border-t border-black/5 dark:border-white/5">
-        <div class="grid grid-cols-3 gap-2">
-          <button
-            v-for="mode in [
-              { id: 'native', label: '内置原生引擎' },
-              { id: 'hybrid', label: '混合容灾' },
-              { id: 'server', label: '仅外部服务' },
-            ]"
-            :key="mode.id"
-            type="button"
-            class="rounded-xl py-2 text-xs font-semibold transition"
-            :class="
-              settings.apiMode === mode.id
-                ? 'echo-accent-bg text-white'
-                : 'echo-card echo-subtext'
-            "
-            @click="settings.apiMode = mode.id as any"
-          >
-            {{ mode.label }}
-          </button>
-        </div>
-
-        <div class="flex items-center gap-2">
-          <input
-            v-model="settings.serverUrl"
-            type="url"
-            placeholder="可选外部 KuGouMusicApi 地址，如 http://192.168.1.100:3000"
-            class="flex-1 rounded-xl echo-card px-3 py-2 text-xs echo-text outline-none"
-          />
-          <button
-            type="button"
-            :disabled="testingServer"
-            class="inline-flex items-center gap-1 rounded-xl px-3 py-2 text-xs font-semibold echo-accent-soft echo-accent-text shrink-0"
-            @click="handleTestServer"
-          >
-            <Wifi class="h-3.5 w-3.5" />
-            {{ testingServer ? '检测中' : '测试' }}
-          </button>
-        </div>
-        <p
-          v-if="serverStatusMsg"
-          class="text-xs"
-          :class="serverStatusOk ? 'text-emerald-500' : 'text-amber-500'"
-        >
-          {{ serverStatusMsg }}
-        </p>
       </div>
     </section>
 

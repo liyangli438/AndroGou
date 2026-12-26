@@ -25,6 +25,7 @@ import { useLibraryStore } from '@/stores/library';
 import { usePlayerStore } from '@/stores/player';
 import { useSettingsStore } from '@/stores/settings';
 import { loadSavedSortPref, sortTracks } from '@/utils/trackSort';
+import { useSwipeGesture } from '@/composables/useSwipeGesture';
 import PlaylistDetailSheet from '@/components/PlaylistDetailSheet.vue';
 import ImportPlaylistModal from '@/components/ImportPlaylistModal.vue';
 import type { Track } from '@/types/music';
@@ -55,6 +56,8 @@ const showImportModal = ref(false);
 const dailyTracksCache = ref<Track[]>([]);
 const quickPlayingDaily = ref(false);
 const quickPlayingFav = ref(false);
+const fmTransition = ref<'track-next' | 'track-prev'>('track-next');
+const fmHeartPopping = ref(false);
 
 // Detail Sheet state
 const sheetOpen = ref(false);
@@ -117,7 +120,43 @@ function isTrackPlaying(track: Track): boolean {
   return (player.currentTrack.hash || player.currentTrack.id) === (track.hash || track.id);
 }
 
+function handleFmNext() {
+  fmTransition.value = 'track-next';
+  if (player.isPersonalFm) {
+    player.playNext();
+  } else if (player.fmTracks.length > 1) {
+    const idx = player.fmTracks.findIndex((t) => t.id === activeFmTrack.value?.id);
+    const nextTrack = player.fmTracks[(idx + 1) % player.fmTracks.length];
+    if (nextTrack) player.playFmTrack(nextTrack);
+  } else {
+    player.loadPersonalFm({ autoPlay: true, action: 'play' });
+  }
+}
+
+function handleFmPrev() {
+  fmTransition.value = 'track-prev';
+  if (player.isPersonalFm) {
+    player.playPrev();
+  } else if (player.fmTracks.length > 1) {
+    const idx = player.fmTracks.findIndex((t) => t.id === activeFmTrack.value?.id);
+    const prevIdx = idx <= 0 ? player.fmTracks.length - 1 : idx - 1;
+    const prevTrack = player.fmTracks[prevIdx];
+    if (prevTrack) player.playFmTrack(prevTrack);
+  }
+}
+
+const fmStageSwipe = useSwipeGesture({
+  axis: 'x',
+  threshold: 48,
+  velocityThreshold: 0.34,
+  maxOffset: 90,
+  ignoreSelector: 'input, textarea, select, [data-fm-no-swipe]',
+  onSwipeNegative: () => handleFmNext(),
+  onSwipePositive: () => handleFmPrev(),
+});
+
 function handleFmPlayToggle() {
+  if (fmStageSwipe.didSwipe.value) return;
   if (!activeFmTrack.value) {
     player.loadPersonalFm({ autoPlay: true });
     return;
@@ -134,6 +173,12 @@ function handleFmFavToggle() {
   const nextLiked = !library.isFavorite(activeFmTrack.value);
   library.toggleFavorite(activeFmTrack.value);
   player.reportFmFavoriteFeedback(activeFmTrack.value, nextLiked);
+  if (nextLiked) {
+    fmHeartPopping.value = true;
+    setTimeout(() => {
+      fmHeartPopping.value = false;
+    }, 480);
+  }
   player.showToast(nextLiked ? '已加入我喜欢并优化 FM 推荐' : '已取消红心');
 }
 
@@ -372,7 +417,7 @@ onMounted(() => {
           </div>
         </div>
 
-        <!-- Stage Center: Vinyl-Peek Cover + Track Metadata + Monochrome Transport -->
+        <!-- Stage Center: Vinyl-Peek Cover + Track Metadata + Monochrome Transport (Swipe Left/Right to Skip) -->
         <div
           v-if="player.fmLoading && !activeFmTrack"
           class="py-7 flex items-center justify-center gap-2 text-xs text-white/65"
@@ -381,104 +426,144 @@ onMounted(() => {
           正在调频...
         </div>
 
-        <div v-else class="flex items-center gap-5">
-          <!-- Album Sleeve + Subtle Peeking Vinyl Disc -->
+        <div
+          v-else
+          data-swipe-ignore
+          class="relative touch-pan-y select-none"
+          v-bind="fmStageSwipe.handlers"
+        >
           <div
-            class="relative h-[86px] w-[98px] shrink-0 cursor-pointer group"
-            @click="handleFmPlayToggle"
+            :style="{
+              transform: fmStageSwipe.offset.value
+                ? `translate3d(${fmStageSwipe.offset.value * 0.6}px, 0, 0)`
+                : undefined,
+              opacity: fmStageSwipe.offset.value
+                ? Math.max(0.45, 1 - Math.abs(fmStageSwipe.offset.value) / 160)
+                : 1,
+              transition: fmStageSwipe.isDragging.value
+                ? 'none'
+                : 'transform 0.34s cubic-bezier(0.22, 1, 0.36, 1), opacity 0.25s ease',
+            }"
           >
-            <!-- Vinyl Disc -->
-            <div
-              class="absolute top-1 right-0 h-[78px] w-[78px] rounded-full bg-[#09090b] border border-white/15 shadow-lg flex items-center justify-center transition-transform duration-500"
-              :class="isFmPlaying ? 'animate-vinyl translate-x-0.5' : ''"
-              style="
-                background-image: repeating-radial-gradient(
-                  circle at center,
-                  rgba(255, 255, 255, 0.04) 0px,
-                  rgba(255, 255, 255, 0.04) 1px,
-                  transparent 2px,
-                  transparent 5px
-                );
-              "
-            >
-              <div class="h-6 w-6 rounded-full bg-white/15 border border-white/25"></div>
-            </div>
-
-            <!-- Square Cover -->
-            <div
-              class="relative z-10 h-[86px] w-[86px] rounded-[16px] overflow-hidden shadow-2xl ring-1 ring-white/20 bg-black/40"
-            >
-              <img
-                :src="activeFmTrack?.cover || '/logo.png'"
-                alt="FM cover"
-                class="h-full w-full object-cover"
-                @error="(e) => ((e.target as HTMLImageElement).src = '/logo.png')"
-              />
-            </div>
-          </div>
-
-          <!-- Track Info & Minimalist Controls -->
-          <div class="min-w-0 flex-1 space-y-3">
-            <div class="min-w-0">
-              <div class="text-[10px] font-medium tracking-[0.06em] text-white/55">
-                {{ currentModeMeta.title }}
-              </div>
-              <h2 class="mt-0.5 text-[16px] font-semibold text-white tracking-tight truncate">
-                {{ activeFmTrack?.title || '点击开启随心漫游' }}
-              </h2>
-              <p class="mt-0.5 text-xs text-white/65 truncate">
-                <button
-                  v-if="activeFmTrack?.artist"
-                  type="button"
-                  class="hover:underline"
-                  @click="player.openArtist(activeFmTrack.artist)"
+            <Transition :name="fmTransition" mode="out-in">
+              <div
+                :key="activeFmTrack?.id || 'fm-empty'"
+                class="flex items-center gap-5"
+              >
+                <!-- Album Sleeve + Subtle Peeking Vinyl Disc -->
+                <div
+                  class="relative h-[86px] w-[104px] shrink-0 cursor-pointer group"
+                  @click="handleFmPlayToggle"
                 >
-                  {{ activeFmTrack.artist }}
-                </button>
-                <span v-else>个性化推荐电台</span>
-              </p>
-            </div>
+                  <!-- Vinyl Disc (slides out smoothly when playing) -->
+                  <div
+                    class="absolute top-1 right-0 h-[78px] w-[78px] rounded-full bg-[#09090b] border border-white/15 shadow-lg flex items-center justify-center transition-all duration-500"
+                    :class="isFmPlaying ? 'translate-x-1.5 opacity-100' : '-translate-x-2.5 opacity-80'"
+                    style="
+                      transition-timing-function: cubic-bezier(0.22, 1, 0.36, 1);
+                      background-image: repeating-radial-gradient(
+                        circle at center,
+                        rgba(255, 255, 255, 0.045) 0px,
+                        rgba(255, 255, 255, 0.045) 1px,
+                        transparent 2px,
+                        transparent 5px
+                      );
+                    "
+                  >
+                    <div
+                      class="h-full w-full rounded-full flex items-center justify-center"
+                      :class="isFmPlaying ? 'animate-vinyl' : ''"
+                    >
+                      <div class="h-6 w-6 rounded-full bg-white/15 border border-white/25 flex items-center justify-center">
+                        <div class="h-1.5 w-1.5 rounded-full bg-black/70"></div>
+                      </div>
+                    </div>
+                  </div>
 
-            <!-- Monochrome Transport Bar -->
-            <div class="flex items-center gap-2.5">
-              <button
-                type="button"
-                class="h-9 w-9 rounded-full bg-white text-[#111114] flex items-center justify-center shadow-md active:scale-90 transition shrink-0"
-                :title="isFmPlaying ? '暂停' : '播放'"
-                @click="handleFmPlayToggle"
-              >
-                <Pause v-if="isFmPlaying" class="h-4 w-4 fill-current" />
-                <Play v-else class="h-4 w-4 fill-current ml-0.5" />
-              </button>
+                  <!-- Square Cover -->
+                  <div
+                    class="relative z-10 h-[86px] w-[86px] rounded-[16px] overflow-hidden shadow-2xl ring-1 ring-white/20 bg-black/40 transition-transform duration-300 group-active:scale-95"
+                  >
+                    <img
+                      :src="activeFmTrack?.cover || '/logo.png'"
+                      alt="FM cover"
+                      class="h-full w-full object-cover"
+                      @error="(e) => ((e.target as HTMLImageElement).src = '/logo.png')"
+                    />
+                  </div>
+                </div>
 
-              <button
-                type="button"
-                class="h-8 w-8 rounded-full bg-white/10 hover:bg-white/18 flex items-center justify-center text-white/85 active:scale-90 transition"
-                title="下一首"
-                @click="player.playNext()"
-              >
-                <SkipForward class="h-3.5 w-3.5" :stroke-width="1.9" />
-              </button>
+                <!-- Track Info & Minimalist Controls -->
+                <div class="min-w-0 flex-1 space-y-3">
+                  <div class="min-w-0">
+                    <div class="text-[10px] font-medium tracking-[0.06em] text-white/55">
+                      {{ currentModeMeta.title }}
+                    </div>
+                    <h2 class="mt-0.5 text-[16px] font-semibold text-white tracking-tight truncate">
+                      {{ activeFmTrack?.title || '点击开启随心漫游' }}
+                    </h2>
+                    <p class="mt-0.5 text-xs text-white/65 truncate">
+                      <button
+                        v-if="activeFmTrack?.artist"
+                        type="button"
+                        data-fm-no-swipe
+                        class="hover:underline"
+                        @click="player.openArtist(activeFmTrack.artist)"
+                      >
+                        {{ activeFmTrack.artist }}
+                      </button>
+                      <span v-else>个性化推荐电台</span>
+                    </p>
+                  </div>
 
-              <button
-                type="button"
-                class="h-8 w-8 rounded-full bg-white/10 hover:bg-white/18 flex items-center justify-center active:scale-90 transition"
-                :class="isFmTrackFav ? 'text-rose-400' : 'text-white/75'"
-                title="红心收藏"
-                @click="handleFmFavToggle"
-              >
-                <Heart class="h-3.5 w-3.5" :stroke-width="1.9" :class="{ 'fill-current': isFmTrackFav }" />
-              </button>
+                  <!-- Monochrome Transport Bar -->
+                  <div class="flex items-center gap-2.5" data-fm-no-swipe>
+                    <button
+                      type="button"
+                      class="h-9 w-9 rounded-full bg-white text-[#111114] flex items-center justify-center shadow-md active:scale-90 transition shrink-0"
+                      :title="isFmPlaying ? '暂停' : '播放'"
+                      @click="handleFmPlayToggle"
+                    >
+                      <Pause v-if="isFmPlaying" class="h-4 w-4 fill-current" />
+                      <Play v-else class="h-4 w-4 fill-current ml-0.5" />
+                    </button>
 
-              <button
-                type="button"
-                class="h-8 w-8 rounded-full bg-white/10 hover:bg-white/18 flex items-center justify-center text-white/65 active:scale-90 transition"
-                title="不喜欢 / 切歌"
-                @click="activeFmTrack && player.dislikeFmTrack(activeFmTrack)"
-              >
-                <HeartOff class="h-3.5 w-3.5" :stroke-width="1.9" />
-              </button>
-            </div>
+                    <button
+                      type="button"
+                      class="h-8 w-8 rounded-full bg-white/10 hover:bg-white/18 flex items-center justify-center text-white/85 active:scale-90 transition"
+                      title="下一首"
+                      @click="handleFmNext"
+                    >
+                      <SkipForward class="h-3.5 w-3.5" :stroke-width="1.9" />
+                    </button>
+
+                    <button
+                      type="button"
+                      class="relative h-8 w-8 rounded-full bg-white/10 hover:bg-white/18 flex items-center justify-center active:scale-90 transition"
+                      :class="isFmTrackFav ? 'text-rose-400' : 'text-white/75'"
+                      title="红心收藏"
+                      @click="handleFmFavToggle"
+                    >
+                      <span v-if="fmHeartPopping" class="heart-burst-ring"></span>
+                      <Heart
+                        class="h-3.5 w-3.5"
+                        :class="{ 'fill-current': isFmTrackFav, 'animate-heart-pop': fmHeartPopping }"
+                        :stroke-width="1.9"
+                      />
+                    </button>
+
+                    <button
+                      type="button"
+                      class="h-8 w-8 rounded-full bg-white/10 hover:bg-white/18 flex items-center justify-center text-white/65 active:scale-90 transition"
+                      title="不喜欢 / 切歌"
+                      @click="activeFmTrack && player.dislikeFmTrack(activeFmTrack)"
+                    >
+                      <HeartOff class="h-3.5 w-3.5" :stroke-width="1.9" />
+                    </button>
+                  </div>
+                </div>
+              </div>
+            </Transition>
           </div>
         </div>
 
@@ -506,6 +591,7 @@ onMounted(() => {
 
           <div
             v-if="player.fmTracks.length > 1"
+            data-swipe-ignore
             class="flex items-center gap-2 overflow-x-auto no-scrollbar"
           >
             <button
@@ -539,12 +625,12 @@ onMounted(() => {
       <div
         role="button"
         tabindex="0"
-        class="echo-card rounded-[24px] p-4 h-[132px] flex flex-col justify-between text-left cursor-pointer active:scale-[0.98] transition"
+        class="group echo-card echo-pressable rounded-[24px] p-4 h-[132px] flex flex-col justify-between text-left cursor-pointer hover:shadow-md"
         @click="openDailyRecommend"
         @keyup.enter="openDailyRecommend"
       >
         <div class="flex items-start justify-between">
-          <div class="flex items-baseline gap-1">
+          <div class="flex items-baseline gap-1 transition-transform duration-300 group-hover:translate-x-0.5">
             <span class="text-[36px] font-extralight tracking-tighter leading-none tabular-nums echo-text">
               {{ todayNumber }}
             </span>
@@ -555,7 +641,7 @@ onMounted(() => {
 
           <button
             type="button"
-            class="h-8 w-8 rounded-full echo-ink-btn flex items-center justify-center shrink-0 active:scale-90 transition"
+            class="h-8 w-8 rounded-full echo-ink-btn flex items-center justify-center shrink-0 active:scale-85 group-hover:scale-105 transition-transform duration-200"
             title="直接播放每日推荐第一首"
             @click.stop="quickPlayDailyRecommend"
           >
@@ -574,19 +660,26 @@ onMounted(() => {
       <div
         role="button"
         tabindex="0"
-        class="echo-card rounded-[24px] p-4 h-[132px] flex flex-col justify-between text-left cursor-pointer active:scale-[0.98] transition"
+        class="group echo-card echo-pressable rounded-[24px] p-4 h-[132px] flex flex-col justify-between text-left cursor-pointer hover:shadow-md"
         @click="openMyFavorites"
         @keyup.enter="openMyFavorites"
       >
         <div class="flex items-start justify-between">
-          <!-- Real Cover Stack or Minimal Heart -->
+          <!-- Real Cover Stack (subtly fans out on hover) -->
           <div v-if="favCoverStack.length > 0" class="flex items-center -space-x-2.5 pt-0.5">
             <img
               v-for="(cover, idx) in favCoverStack"
               :key="idx"
               :src="cover"
               alt=""
-              class="h-9 w-9 rounded-[10px] object-cover ring-2 ring-[var(--bg-card)] shadow-xs"
+              class="h-9 w-9 rounded-[10px] object-cover ring-2 ring-[var(--bg-card)] shadow-xs transition-transform duration-300"
+              :class="
+                idx === 0
+                  ? 'group-hover:-rotate-6 group-hover:-translate-x-0.5'
+                  : idx === 1
+                    ? 'group-hover:-translate-y-0.5'
+                    : 'group-hover:rotate-6 group-hover:translate-x-0.5'
+              "
               @error="(e) => ((e.target as HTMLImageElement).src = '/logo.png')"
             />
           </div>
@@ -596,7 +689,7 @@ onMounted(() => {
 
           <button
             type="button"
-            class="h-8 w-8 rounded-full echo-ink-btn flex items-center justify-center shrink-0 active:scale-90 transition"
+            class="h-8 w-8 rounded-full echo-ink-btn flex items-center justify-center shrink-0 active:scale-85 group-hover:scale-105 transition-transform duration-200"
             title="直接播放我喜欢第一首"
             @click.stop="quickPlayFavorites"
           >
@@ -700,7 +793,13 @@ onMounted(() => {
             </div>
             <div class="mt-0.5 text-[12px] echo-muted truncate">{{ track.artist }}</div>
           </div>
+          <div v-if="isTrackPlaying(track) && player.isPlaying" class="echo-eq shrink-0 pr-0.5">
+            <span class="echo-eq-bar echo-accent-bg"></span>
+            <span class="echo-eq-bar echo-accent-bg"></span>
+            <span class="echo-eq-bar echo-accent-bg"></span>
+          </div>
           <Play
+            v-else
             class="h-3.5 w-3.5 shrink-0"
             :class="isTrackPlaying(track) ? 'echo-accent-text fill-current' : 'echo-muted opacity-50'"
           />

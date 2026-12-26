@@ -4,12 +4,12 @@
 
 ## 1. 项目概览
 - **应用名称**：`AndroGou`（手机桌面纯英文显示，图标采用原版 EchoMusic 风格：纯白底 + 淡蓝双同心细圆环 + 黑字 `Andro` + 蓝字 `Gou` + 底部浅蓝横线）
-- **当前版本**：`v1.0.3` (`versionCode: 4`, `versionName: "1.0.3"`)
+- **当前版本**：`v1.0.4` (`versionCode: 5`, `versionName: "1.0.4"`)
 - **本地工程目录**：`D:\AndroGou`
 - **GitHub 仓库（公开）**：`https://github.com/liyangli438/AndroGou`
-- **最新 Release**：`https://github.com/liyangli438/AndroGou/releases/tag/v1.0.3`
-  - 正式签名版 APK：`AndroGou-v1.0.3-release-signed.apk`
-  - 调试版 APK：`AndroGou-v1.0.3-debug.apk`
+- **最新 Release**：`https://github.com/liyangli438/AndroGou/releases/tag/v1.0.4`
+  - 正式签名版 APK：`AndroGou-v1.0.4-release-signed.apk`
+  - 调试版 APK：`AndroGou-v1.0.4-debug.apk`
 - **技术栈**：Vue 3 + TypeScript + Tailwind CSS v4 + Pinia + Vue Router + Capacitor 7 (`@capacitor/android`, `@capacitor/app`, `@capacitor/filesystem`, `@capacitor/preferences`, `@capacitor/share`, `@capacitor/splash-screen`, `@capacitor/status-bar`) + GitHub Actions 云端自动打包（本机仅装有 Node.js，未装本地 JDK / Android SDK / Git）。
 
 ---
@@ -33,7 +33,10 @@
   - `src/services/downloader.ts` & `src/stores/downloads.ts`：支持最多 2 路后台并发下载（MP3 320k / MP3 128k / OGG 320k / FLAC SQ / FLAC HR + 可选 `.lrc`）；安卓端写入 `Documents/EchoMusic/` 并上报实时进度；Web 端缓存至 IndexedDB 支持刷新后离线播放。
 - **曲目排序与持久化记忆**：
   - `src/utils/trackSort.ts`：支持中文拼音排序（默认 / 歌名 / 歌手 / 时长 / 时间）+ 正序/倒序一键切换，且每个歌单、本地音乐、播放历史独立记忆在 `localStorage`。
-- **主要视图与组件**：
+- **跨平台歌单导入（`src/services/externalPlaylist.ts` + `src/components/ImportPlaylistModal.vue`）**：支持直接粘贴**网易云音乐**、**QQ音乐**、**酷狗**公开歌单链接/分享口令/短链/纯数字 ID 与文本列表，5 路并发智能匹配酷狗曲库（单次最高 120 首，智能避开伴奏/DJ/翻唱）。
+- **全局左右滑动手势与物理动效（`src/composables/useSwipeGesture.ts` + `src/styles/main.css`）**：支持主 Tab（`首页 ⇄ 音乐库 ⇄ 设置`）、搜索分类（`单曲 ⇄ 歌单 ⇄ 专辑 ⇄ 歌手`）、音乐库（`歌单 ⇄ 本地 ⇄ 历史`）、私人 FM 舞台、底部悬浮迷你播放器及全屏双黑胶唱片拱形圆弧联动轮播切歌。
+- **全屏播放器升级（`src/components/FullPlayerModal.vue` + `src/services/audioEngine.ts`）**：圆形黑胶旋转唱片（原地停转不跳回）、60fps 零重排平滑逐字歌词、恒定匀速双轨防撞弹幕、以及自适应 AGC 中心波峰扩散实时 FFT 音频频谱（同步应用于底部悬浮迷你播放条柔和 SVG 波浪）。
+- **极简设置页与音乐库架构升级**：移除外部自定义服务端入口默认直连内置原生引擎、新增 Token 失效（`35005`）精准提示；设置页「外观」与「播放与音质」全面升级为弹性滑动分段条 + 纯色圆点色板 + iOS 风格开关；音乐库重构为 `歌单 | 本地 | 历史` 三合一平级切换，默认首屏直达歌单。
   - `src/views/HomeView.vue`：顶部问候 + 2×2 卡片（每日推荐 / 排行榜 / 我喜欢 / 歌单导入）+ 内嵌原生「私人 FM」模块 + 精选概念歌单（已按用户要求移除原「风格推荐」模块）。
   - `src/views/PersonalFmView.vue`：完整桌面级私人 FM 页面（`/#/fm`）。
   - `src/views/LibraryView.vue`：「本地音乐（后台下载进度/离线播放/打开文件位置 + 本地扫描）」与「播放历史」+ 云端自建/收藏歌单。

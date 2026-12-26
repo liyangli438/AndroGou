@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed } from 'vue';
+import { computed, ref } from 'vue';
 import { Download, FolderPlus, Heart, ListPlus } from 'lucide-vue-next';
 import { usePlayerStore } from '@/stores/player';
 import { useLibraryStore } from '@/stores/library';
@@ -25,6 +25,18 @@ const isCurrent = computed(
 );
 
 const isFav = computed(() => library.isFavorite(props.track));
+const heartPopping = ref(false);
+
+function handleToggleFav() {
+  const willLike = !isFav.value;
+  library.toggleFavorite(props.track);
+  if (willLike) {
+    heartPopping.value = true;
+    setTimeout(() => {
+      heartPopping.value = false;
+    }, 480);
+  }
+}
 
 const artistNames = computed(() =>
   props.track.artist
@@ -69,12 +81,12 @@ function handleQueueAdd() {
       />
       <div
         v-if="isCurrent && player.isPlaying"
-        class="absolute inset-0 flex items-center justify-center bg-black/35"
+        class="absolute inset-0 flex items-center justify-center bg-black/38 backdrop-blur-[1px]"
       >
-        <div class="flex items-end gap-0.5 h-3">
-          <span class="w-0.5 bg-white rounded-full animate-pulse h-2"></span>
-          <span class="w-0.5 bg-white rounded-full animate-bounce h-3"></span>
-          <span class="w-0.5 bg-white rounded-full animate-pulse h-1.5"></span>
+        <div class="echo-eq">
+          <span class="echo-eq-bar bg-white"></span>
+          <span class="echo-eq-bar bg-white"></span>
+          <span class="echo-eq-bar bg-white"></span>
         </div>
       </div>
     </div>
@@ -124,12 +136,18 @@ function handleQueueAdd() {
     <div class="flex items-center gap-0.5 shrink-0" @click.stop>
       <button
         type="button"
-        class="p-1.5 rounded-full transition-colors active:scale-90"
+        class="relative p-1.5 rounded-full transition-colors active:scale-90"
         :class="isFav ? 'text-rose-500' : 'echo-muted hover:echo-text'"
         title="我最喜爱"
-        @click="library.toggleFavorite(track)"
+        @click="handleToggleFav"
       >
-        <Heart class="h-[15px] w-[15px]" :stroke-width="1.7" :fill="isFav ? 'currentColor' : 'none'" />
+        <span v-if="heartPopping" class="heart-burst-ring"></span>
+        <Heart
+          class="h-[15px] w-[15px]"
+          :class="{ 'animate-heart-pop': heartPopping }"
+          :stroke-width="1.7"
+          :fill="isFav ? 'currentColor' : 'none'"
+        />
       </button>
       <button
         type="button"

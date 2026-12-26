@@ -21,10 +21,12 @@ import {
 } from 'lucide-vue-next';
 import { Share } from '@capacitor/share';
 import { audioEngine } from '@/services/audioEngine';
+import { getSongComments } from '@/services/kugouApi';
 import { usePlayerStore } from '@/stores/player';
 import { useLibraryStore } from '@/stores/library';
 import { useSettingsStore } from '@/stores/settings';
-import type { LyricWord } from '@/types/music';
+import { useSwipeGesture } from '@/composables/useSwipeGesture';
+import type { LyricWord, Track } from '@/types/music';
 
 const player = usePlayerStore();
 const library = useLibraryStore();
@@ -32,10 +34,279 @@ const settings = useSettingsStore();
 
 const viewTab = ref<'cover' | 'lyric'>('cover');
 const lyricContainerRef = ref<HTMLElement | null>(null);
+const discStageRef = ref<HTMLElement | null>(null);
 const spectrumBars = ref<number[]>(new Array(44).fill(0.06));
+const smoothTimeMs = ref<number>(0);
+const trackTransition = ref<'track-next' | 'track-prev'>('track-next');
+const heartPopping = ref(false);
 let rafId: number | null = null;
 
 const isFav = computed(() => library.isFavorite(player.currentTrack));
+
+// Compute real adjacent tracks in queue for dual-disc live carousel
+const liveAdjacentTracks = computed(() => {
+  const cur = player.currentTrack;
+  const list = player.queue;
+  if (!cur || list.length <= 1) {
+    return { prev: cur, current: cur, next: cur };
+  }
+  const curIdx = list.findIndex((t) => (t.hash || t.id) === (cur.hash || cur.id));
+  if (curIdx < 0) {
+    return { prev: list[list.length - 1], current: cur, next: list[0] };
+  }
+  const prev = list[curIdx > 0 ? curIdx - 1 : list.length - 1];
+  const next = list[(curIdx + 1) % list.length];
+  return { prev, current: cur, next };
+});
+
+// Dual-disc carousel state
+const dragPx = ref(0);
+const stageWidth = ref(390);
+const isDiscDragging = ref(false);
+const isDiscAnimating = ref(false);
+const didDiscSwipe = ref(false);
+const frozenSlots = ref<{ prev: Track | null; current: Track | null; next: Track | null } | null>(
+  null,
+);
+
+let discPointerId: number | null = null;
+let discStartX = 0;
+let discStartY = 0;
+let discStartTime = 0;
+let discAxisLocked: 'x' | 'y' | null = null;
+let discAnimTimer: ReturnType<typeof setTimeout> | null = null;
+let discSwipeResetTimer: ReturnType<typeof setTimeout> | null = null;
+
+const activeSlots = computed(() => frozenSlots.value || liveAdjacentTracks.value);
+
+const carouselItems = computed(() => [
+  { key: 'prev', offsetIndex: -1, track: activeSlots.value.prev },
+  { key: 'current', offsetIndex: 0, track: activeSlots.value.current },
+  { key: 'next', offsetIndex: 1, track: activeSlots.value.next },
+]);
+
+function measureStageWidth(): number {
+  const w = discStageRef.value?.clientWidth || window.innerWidth || 390;
+  stageWidth.value = Math.max(280, w);
+  return stageWidth.value;
+}
+
+function getDiscSlotStyle(offsetIndex: number) {
+  const width = stageWidth.value || 390;
+  // Normalized distance from center: 0 = center, -1 = offscreen left, +1 = offscreen right
+  const norm = offsetIndex + dragPx.value / width;
+  const absNorm = Math.min(1.25, Math.abs(norm));
+  // Smooth arch trajectory matching the drawn curve: crest at center, gracefully curving down-left / down-right offscreen
+  const arcY = absNorm * absNorm * 68;
+  const tiltDeg = norm * 16;
+  const baseScale =
+    offsetIndex === 0 && !player.isPlaying && !isDiscDragging.value && !isDiscAnimating.value
+      ? 0.95
+      : 1;
+  const scale = baseScale * (1 - Math.min(0.12, absNorm * 0.12));
+  const opacity = Math.max(0.15, 1 - absNorm * 0.55);
+
+  return {
+    transform: `translate3d(0, ${arcY}px, 0) rotate(${tiltDeg}deg) scale(${scale})`,
+    opacity,
+    transition: isDiscAnimating.value
+      ? 'transform 0.38s cubic-bezier(0.22, 1, 0.36, 1), opacity 0.32s ease'
+      : 'none',
+  };
+}
+
+function triggerCarouselSwitch(direction: -1 | 1, useExactAdjacent = true) {
+  if (isDiscAnimating.value) return;
+  const width = measureStageWidth();
+  const snapshot = { ...liveAdjacentTracks.value };
+  const targetTrack = direction === -1 ? snapshot.next : snapshot.prev;
+
+  // If queue only has 1 song and not FM, just bounce back cleanly
+  if (
+    !player.isPersonalFm &&
+    (!targetTrack ||
+      (targetTrack.hash || targetTrack.id) === (snapshot.current?.hash || snapshot.current?.id))
+  ) {
+    isDiscAnimating.value = true;
+    dragPx.value = 0;
+    discAnimTimer = setTimeout(() => {
+      isDiscAnimating.value = false;
+    }, 340);
+    return;
+  }
+
+  trackTransition.value = direction === -1 ? 'track-next' : 'track-prev';
+  frozenSlots.value = snapshot;
+  isDiscAnimating.value = true;
+  // Slide outgoing disc completely off-screen and incoming real disc smoothly into dead center
+  dragPx.value = direction * width;
+
+  if (discAnimTimer) clearTimeout(discAnimTimer);
+  discAnimTimer = setTimeout(() => {
+    // Commit track switch and snap rail back to 0 in the same tick for zero-flicker handoff
+    if (direction === -1) {
+      if (useExactAdjacent && targetTrack && player.playMode !== 'shuffle' && !player.isPersonalFm) {
+        player.playTrack(targetTrack, undefined, false);
+      } else {
+        player.playNext();
+      }
+    } else {
+      if (useExactAdjacent && targetTrack) {
+        player.playTrack(targetTrack, undefined, player.isPersonalFm);
+      } else {
+        player.playPrev();
+      }
+    }
+
+    isDiscAnimating.value = false;
+    dragPx.value = 0;
+    frozenSlots.value = null;
+  }, 380);
+}
+
+function onDiscPointerDown(e: PointerEvent) {
+  if (viewTab.value !== 'cover' || isDiscAnimating.value) return;
+  if (e.pointerType === 'mouse' && e.button !== 0) return;
+
+  measureStageWidth();
+  discPointerId = e.pointerId;
+  discStartX = e.clientX;
+  discStartY = e.clientY;
+  discStartTime = performance.now();
+  discAxisLocked = null;
+  isDiscDragging.value = false;
+  didDiscSwipe.value = false;
+}
+
+function onDiscPointerMove(e: PointerEvent) {
+  if (discPointerId === null || e.pointerId !== discPointerId) return;
+
+  const dx = e.clientX - discStartX;
+  const dy = e.clientY - discStartY;
+  const absX = Math.abs(dx);
+  const absY = Math.abs(dy);
+
+  if (!discAxisLocked) {
+    if (absX < 8 && absY < 8) return;
+    if (absX > absY * 1.15) {
+      discAxisLocked = 'x';
+      isDiscDragging.value = true;
+      const el = e.currentTarget as HTMLElement | null;
+      try {
+        el?.setPointerCapture?.(e.pointerId);
+      } catch {
+        // ignore
+      }
+    } else {
+      discAxisLocked = 'y';
+      discPointerId = null;
+      return;
+    }
+  }
+
+  if (discAxisLocked === 'x') {
+    const maxDrag = stageWidth.value * 0.96;
+    dragPx.value = Math.max(-maxDrag, Math.min(maxDrag, dx));
+    if (absX > 10) {
+      didDiscSwipe.value = true;
+      if (e.cancelable) e.preventDefault();
+    }
+  }
+}
+
+function onDiscPointerEnd(e: PointerEvent) {
+  if (discPointerId === null || e.pointerId !== discPointerId) return;
+
+  const wasHorizontal = isDiscDragging.value;
+  const dx = e.clientX - discStartX;
+  const elapsed = Math.max(1, performance.now() - discStartTime);
+  const velocity = Math.abs(dx) / elapsed;
+
+  const el = e.currentTarget as HTMLElement | null;
+  try {
+    if (el?.hasPointerCapture?.(e.pointerId)) {
+      el.releasePointerCapture(e.pointerId);
+    }
+  } catch {
+    // ignore
+  }
+
+  discPointerId = null;
+  discAxisLocked = null;
+  isDiscDragging.value = false;
+
+  if (wasHorizontal) {
+    const threshold = Math.min(82, stageWidth.value * 0.22);
+    const shouldSwitch = Math.abs(dx) >= threshold || (Math.abs(dx) >= 28 && velocity >= 0.36);
+
+    if (shouldSwitch) {
+      triggerCarouselSwitch(dx < 0 ? -1 : 1, true);
+    } else {
+      isDiscAnimating.value = true;
+      dragPx.value = 0;
+      if (discAnimTimer) clearTimeout(discAnimTimer);
+      discAnimTimer = setTimeout(() => {
+        isDiscAnimating.value = false;
+      }, 340);
+    }
+  }
+
+  if (didDiscSwipe.value) {
+    if (discSwipeResetTimer) clearTimeout(discSwipeResetTimer);
+    discSwipeResetTimer = setTimeout(() => {
+      didDiscSwipe.value = false;
+    }, 120);
+  }
+}
+
+function handlePrevTrack() {
+  if (viewTab.value === 'cover' && player.currentTime <= 4) {
+    triggerCarouselSwitch(1, true);
+  } else {
+    trackTransition.value = 'track-prev';
+    player.playPrev();
+  }
+}
+
+function handleNextTrack() {
+  if (viewTab.value === 'cover') {
+    triggerCarouselSwitch(-1, false);
+  } else {
+    trackTransition.value = 'track-next';
+    player.playNext();
+  }
+}
+
+function handleToggleFav() {
+  if (!player.currentTrack) return;
+  const willLike = !isFav.value;
+  library.toggleFavorite(player.currentTrack);
+  if (willLike) {
+    heartPopping.value = true;
+    setTimeout(() => {
+      heartPopping.value = false;
+    }, 480);
+  }
+}
+
+// Swipe down on top bar / cover to dismiss full player
+const dismissSwipe = useSwipeGesture({
+  axis: 'y',
+  threshold: 88,
+  velocityThreshold: 0.45,
+  maxOffset: 180,
+  canSwipeNegative: () => false,
+  canSwipePositive: () => true,
+  disabled: () => viewTab.value === 'lyric' || isDiscDragging.value,
+  onSwipePositive: () => {
+    player.showFullPlayer = false;
+  },
+});
+
+function handleCoverTap() {
+  if (didDiscSwipe.value || dismissSwipe.didSwipe.value || isDiscAnimating.value) return;
+  viewTab.value = 'lyric';
+}
 
 function formatTime(sec: number): string {
   if (!Number.isFinite(sec) || sec < 0) return '00:00';
@@ -45,14 +316,47 @@ function formatTime(sec: number): string {
 }
 
 function getWordFillPercent(word: LyricWord): number {
-  const curMs = player.currentTime * 1000;
+  const curMs = smoothTimeMs.value || player.currentTime * 1000;
   if (curMs <= word.startMs) return 0;
   if (curMs >= word.startMs + word.durationMs) return 100;
-  return Math.round(((curMs - word.startMs) / word.durationMs) * 100);
+  return ((curMs - word.startMs) / Math.max(1, word.durationMs)) * 100;
 }
 
+function getWordGradientStyle(word: LyricWord) {
+  const pct = getWordFillPercent(word);
+  if (pct <= 0) {
+    return { color: 'rgba(255,255,255,0.42)' };
+  }
+  if (pct >= 100) {
+    return { color: '#ffffff' };
+  }
+  // Soft feathered edge (8% glow transition) updated at 60fps for Apple-Music smoothness
+  const edge = Math.min(100, pct + 8);
+  return {
+    backgroundImage: `linear-gradient(90deg, #ffffff ${pct.toFixed(1)}%, rgba(255,255,255,0.42) ${edge.toFixed(1)}%)`,
+    WebkitBackgroundClip: 'text',
+    backgroundClip: 'text',
+    color: 'transparent',
+  };
+}
+
+const smoothActiveLyricIndex = computed(() => {
+  const list = player.lyrics;
+  if (!list.length) return -1;
+  const curMs = smoothTimeMs.value || player.currentTime * 1000;
+  let idx = -1;
+  for (let i = 0; i < list.length; i++) {
+    if (curMs >= list[i].timeMs - 60) {
+      idx = i;
+    } else {
+      break;
+    }
+  }
+  return idx >= 0 ? idx : player.activeLyricIndex;
+});
+
 watch(
-  () => [player.activeLyricIndex, viewTab.value, player.showFullPlayer],
+  () => [smoothActiveLyricIndex.value, viewTab.value, player.showFullPlayer],
   async () => {
     if (!player.showFullPlayer || viewTab.value !== 'lyric') return;
     await nextTick();
@@ -73,6 +377,7 @@ watch(
 function tickSpectrum() {
   if (player.showFullPlayer) {
     spectrumBars.value = audioEngine.getSpectrumFrame(44);
+    smoothTimeMs.value = audioEngine.getPreciseCurrentTime() * 1000;
   }
   rafId = requestAnimationFrame(tickSpectrum);
 }
@@ -92,6 +397,9 @@ watch(
 
 onBeforeUnmount(() => {
   if (rafId !== null) cancelAnimationFrame(rafId);
+  if (discAnimTimer) clearTimeout(discAnimTimer);
+  if (discSwipeResetTimer) clearTimeout(discSwipeResetTimer);
+  stopDanmakuScheduler();
 });
 
 async function handleShare() {
@@ -112,7 +420,153 @@ async function handleShare() {
   }
 }
 
-const danmakuPool = computed(() => player.hotComments.slice(0, 6));
+// Combine hot comments first, falling back to latest comments; filter concise single-line gems
+const danmakuPool = computed(() => {
+  const merged = [...player.hotComments, ...player.latestComments];
+  const seen = new Set<string>();
+  const clean: string[] = [];
+  for (const c of merged) {
+    const txt = (c.content || '').replace(/\s+/g, ' ').trim();
+    if (!txt || txt.length < 2 || seen.has(txt)) continue;
+    seen.add(txt);
+    // Keep concise comments intact instead of ugly mid-sentence ellipsis; gently trim essays > 36 chars
+    clean.push(txt.length > 36 ? txt.slice(0, 34).trimEnd() + '…' : txt);
+    if (clean.length >= 24) break;
+  }
+  return clean;
+});
+
+// Collision-free constant-speed 2-lane danmaku scheduler
+interface ActiveDanmaku {
+  uid: number;
+  text: string;
+  lane: 0 | 1;
+  durationSec: number;
+  travelPx: number;
+}
+
+const danmakuContainerRef = ref<HTMLElement | null>(null);
+const activeDanmakus = ref<ActiveDanmaku[]>([]);
+let danmakuUid = 0;
+let danmakuCursor = 0;
+let danmakuTickTimer: ReturnType<typeof setInterval> | null = null;
+const laneFreeAt = [0, 0];
+
+function estimateTextWidthPx(text: string): number {
+  let px = 26; // horizontal padding
+  for (const ch of text) {
+    px += /[\u0000-\u00ff]/.test(ch) ? 6.8 : 11.6;
+  }
+  return Math.ceil(px);
+}
+
+function stopDanmakuScheduler() {
+  if (danmakuTickTimer) {
+    clearInterval(danmakuTickTimer);
+    danmakuTickTimer = null;
+  }
+}
+
+function resetDanmakuStage() {
+  activeDanmakus.value = [];
+  danmakuCursor = 0;
+  laneFreeAt[0] = 0;
+  laneFreeAt[1] = 0;
+}
+
+function spawnNextDanmakuIfReady() {
+  if (!player.showFullPlayer || !settings.showDanmaku || !player.isPlaying) return;
+  const pool = danmakuPool.value;
+  if (pool.length === 0) return;
+
+  const now = performance.now();
+  const stageW = danmakuContainerRef.value?.clientWidth || Math.min(window.innerWidth, 440);
+  const SPEED_PX_PER_SEC = 54; // Constant speed guarantees zero rear-end collisions!
+  const SAFE_GAP_PX = 56;
+
+  // Pick a lane that is physically clear (stagger lane 1 slightly behind lane 0 on start)
+  for (const lane of [0, 1] as const) {
+    if (now < laneFreeAt[lane]) continue;
+    // Prevent both lanes spawning on the exact same millisecond
+    const otherLane = lane === 0 ? 1 : 0;
+    if (lane === 1 && laneFreeAt[0] === 0) continue;
+
+    const text = pool[danmakuCursor % pool.length];
+    danmakuCursor++;
+
+    const itemW = estimateTextWidthPx(text);
+    const travelPx = -(stageW + itemW + 32);
+    const durationSec = Math.abs(travelPx) / SPEED_PX_PER_SEC;
+
+    // Lane is free only AFTER this item's tail clears the right edge + safe gap
+    const tailClearMs = ((itemW + SAFE_GAP_PX) / SPEED_PX_PER_SEC) * 1000;
+    laneFreeAt[lane] = now + tailClearMs;
+    if (lane === 0 && laneFreeAt[otherLane] < now + 1800) {
+      laneFreeAt[otherLane] = now + 1800;
+    }
+
+    const uid = ++danmakuUid;
+    activeDanmakus.value.push({
+      uid,
+      text,
+      lane,
+      durationSec,
+      travelPx,
+    });
+
+    // Cap DOM nodes cleanly
+    if (activeDanmakus.value.length > 10) {
+      activeDanmakus.value.shift();
+    }
+    break;
+  }
+}
+
+function removeDanmaku(uid: number) {
+  activeDanmakus.value = activeDanmakus.value.filter((d) => d.uid !== uid);
+}
+
+watch(
+  () => [player.showFullPlayer, settings.showDanmaku, player.currentTrack?.id, danmakuPool.value.length] as const,
+  ([open, show], oldVals) => {
+    const trackChanged = oldVals && oldVals[2] !== player.currentTrack?.id;
+    if (!open || !show) {
+      stopDanmakuScheduler();
+      resetDanmakuStage();
+      return;
+    }
+    if (trackChanged) {
+      resetDanmakuStage();
+    }
+    if (!danmakuTickTimer) {
+      spawnNextDanmakuIfReady();
+      danmakuTickTimer = setInterval(spawnNextDanmakuIfReady, 320);
+    } else if (activeDanmakus.value.length === 0 && danmakuPool.value.length > 0) {
+      spawnNextDanmakuIfReady();
+    }
+  },
+  { immediate: true },
+);
+
+// Ensure comments are loaded when opening full player or toggling danmaku ON
+watch(
+  () => [player.showFullPlayer, settings.showDanmaku, player.currentTrack?.hash] as const,
+  async ([open, show, hash]) => {
+    if (!open || !show || !hash) return;
+    if (player.hotComments.length > 0 || player.latestComments.length > 0) return;
+    try {
+      const res = await getSongComments(hash);
+      if (player.currentTrack?.hash === hash) {
+        player.hotComments = res.hot;
+        player.latestComments = res.latest;
+        player.commentTotal = res.total;
+      }
+    } catch {
+      // ignore transient network errors
+    }
+  },
+  { immediate: true },
+);
 </script>
 
 <template>
@@ -128,7 +582,18 @@ const danmakuPool = computed(() => player.hotComments.slice(0, 6));
       <div
         v-if="player.showFullPlayer && player.currentTrack"
         class="fixed inset-0 z-50 flex flex-col overflow-hidden bg-[#121A26] text-white select-none"
-        style="padding-top: var(--safe-top); padding-bottom: var(--safe-bottom)"
+        :style="{
+          paddingTop: 'var(--safe-top)',
+          paddingBottom: 'var(--safe-bottom)',
+          transform: dismissSwipe.offset.value > 0
+            ? `translate3d(0, ${dismissSwipe.offset.value}px, 0) scale(${Math.max(0.94, 1 - dismissSwipe.offset.value / 1400)})`
+            : undefined,
+          borderRadius: dismissSwipe.offset.value > 8 ? '28px' : '0px',
+          transition: dismissSwipe.isDragging.value
+            ? 'none'
+            : 'transform 0.32s cubic-bezier(0.22, 1, 0.36, 1), border-radius 0.25s ease',
+        }"
+        v-bind="dismissSwipe.handlers"
       >
         <!-- Atmospheric Blurred Cover Background -->
         <div class="pointer-events-none absolute inset-0 overflow-hidden">
@@ -140,8 +605,13 @@ const danmakuPool = computed(() => player.hotComments.slice(0, 6));
           <div class="absolute inset-0 bg-gradient-to-b from-[#0F1724]/70 via-[#111927]/80 to-[#0C121D]/95"></div>
         </div>
 
+        <!-- Subtle Drag Handle Pill -->
+        <div class="relative z-10 flex justify-center pt-2">
+          <span class="h-1 w-9 rounded-full bg-white/25"></span>
+        </div>
+
         <!-- Top Bar -->
-        <div class="relative z-10 flex items-center justify-between px-4 py-3">
+        <div class="relative z-10 flex items-center justify-between px-4 py-2.5">
           <button
             type="button"
             class="h-9 w-9 rounded-full bg-white/10 flex items-center justify-center active:scale-90 transition"
@@ -150,19 +620,27 @@ const danmakuPool = computed(() => player.hotComments.slice(0, 6));
             <ChevronDown class="h-5 w-5" />
           </button>
 
-          <div class="flex items-center rounded-full bg-white/10 p-1 backdrop-blur-md">
+          <!-- Sliding Pill Segmented Control -->
+          <div class="relative grid grid-cols-2 items-center rounded-full bg-white/10 p-1 backdrop-blur-md">
+            <div
+              class="pointer-events-none absolute top-1 bottom-1 left-1 w-[calc(50%-4px)] rounded-full bg-white shadow-sm transition-transform duration-300"
+              :style="{
+                transform: viewTab === 'lyric' ? 'translate3d(100%, 0, 0)' : 'translate3d(0, 0, 0)',
+                transitionTimingFunction: 'cubic-bezier(0.22, 1, 0.36, 1)',
+              }"
+            ></div>
             <button
               type="button"
-              class="rounded-full px-4 py-1 text-xs font-semibold transition"
-              :class="viewTab === 'cover' ? 'bg-white text-slate-900' : 'text-white/70'"
+              class="relative z-10 rounded-full px-4 py-1 text-xs font-semibold transition-colors duration-200"
+              :class="viewTab === 'cover' ? 'text-slate-900' : 'text-white/75'"
               @click="viewTab = 'cover'"
             >
               封面
             </button>
             <button
               type="button"
-              class="rounded-full px-4 py-1 text-xs font-semibold transition"
-              :class="viewTab === 'lyric' ? 'bg-white text-slate-900' : 'text-white/70'"
+              class="relative z-10 rounded-full px-4 py-1 text-xs font-semibold transition-colors duration-200"
+              :class="viewTab === 'lyric' ? 'text-slate-900' : 'text-white/75'"
               @click="viewTab = 'lyric'"
             >
               歌词
@@ -179,147 +657,238 @@ const danmakuPool = computed(() => player.hotComments.slice(0, 6));
           </button>
         </div>
 
-        <!-- Floating Hot Comment Danmaku -->
+        <!-- Floating Hot Comment Danmaku (Overlay below top bar so it never shrinks the vinyl disc!) -->
         <div
           v-if="settings.showDanmaku && danmakuPool.length > 0"
-          class="relative z-10 h-11 overflow-hidden pointer-events-none opacity-85"
+          ref="danmakuContainerRef"
+          class="danmaku-lane-mask absolute inset-x-0 z-20 h-12 overflow-hidden pointer-events-none select-none"
+          style="top: calc(var(--safe-top) + 56px)"
         >
           <div
-            v-for="(cmt, i) in danmakuPool.slice(0, 3)"
-            :key="cmt.id"
-            class="danmaku-item absolute text-xs text-white/80 bg-white/8 backdrop-blur-xs px-3 py-0.5 rounded-full"
+            v-for="item in activeDanmakus"
+            :key="item.uid"
+            class="danmaku-item absolute text-[11px] font-normal tracking-wide text-white/78 bg-white/[0.06] backdrop-blur-sm px-2.5 py-0.5 rounded-full"
             :style="{
-              top: `${i * 18}px`,
-              animationDuration: `${14 + i * 3}s`,
-              animationDelay: `${i * 2.5}s`,
+              top: item.lane === 0 ? '2px' : '24px',
+              animationDuration: `${item.durationSec.toFixed(2)}s`,
+              animationPlayState: player.isPlaying ? 'running' : 'paused',
+              '--danmaku-travel': `${item.travelPx}px`,
             }"
+            @animationend="removeDanmaku(item.uid)"
           >
-            💬 {{ cmt.content }}
+            {{ item.text }}
           </div>
         </div>
 
         <!-- Center Content Area -->
-        <div class="relative z-10 flex-1 min-h-0 flex flex-col justify-center px-6">
-          <!-- COVER VIEW -->
-          <div
-            v-if="viewTab === 'cover'"
-            class="flex flex-col items-center justify-center space-y-6"
-          >
+        <div class="relative z-10 flex-1 min-h-0 flex flex-col justify-center px-6 overflow-hidden">
+          <Transition name="player-pane" mode="out-in">
+            <!-- COVER VIEW (Dual-Disc Live Carousel with Gentle Shallow Arc) -->
             <div
-              class="relative w-64 sm:w-72 aspect-square rounded-3xl overflow-hidden shadow-2xl ring-1 ring-white/15 cursor-pointer transition-transform duration-500"
-              :class="player.isPlaying ? 'scale-100' : 'scale-95 opacity-90'"
-              @click="viewTab = 'lyric'"
+              v-if="viewTab === 'cover'"
+              key="cover"
+              class="relative flex flex-col items-center justify-center space-y-4 pt-4 touch-pan-y"
             >
-              <img
-                :src="player.currentTrack.cover || '/logo.png'"
-                :alt="player.currentTrack.title"
-                class="h-full w-full object-cover"
-                @error="(e) => ((e.target as HTMLImageElement).src = '/logo.png')"
-              />
+              <!-- Full-Bleed Dual-Disc Carousel Stage (overflow-x: clip avoids bottom shadow cutoff!) -->
               <div
-                v-if="player.isPersonalFm"
-                class="absolute top-3 left-3 inline-flex items-center gap-1 rounded-full bg-black/55 backdrop-blur-md px-2.5 py-1 text-[11px] font-semibold text-emerald-300"
+                ref="discStageRef"
+                class="relative -mx-6 w-[calc(100%+3rem)] h-[288px] sm:h-[308px] flex items-center select-none touch-pan-y shrink-0"
+                style="overflow-x: clip; overflow-y: visible"
+                @pointerdown="onDiscPointerDown"
+                @pointermove="onDiscPointerMove"
+                @pointerup="onDiscPointerEnd"
+                @pointercancel="onDiscPointerEnd"
+                @lostpointercapture="onDiscPointerEnd"
               >
-                <Radio class="h-3.5 w-3.5" />
-                私人 FM 漫游中
+                <!-- 3-Slot Track Rail (Prev | Current | Next) -->
+                <div
+                  class="relative w-full h-full flex items-center"
+                  :style="{
+                    transform: `translate3d(${dragPx}px, 0, 0)`,
+                    transition: isDiscDragging
+                      ? 'none'
+                      : isDiscAnimating
+                        ? 'transform 0.38s cubic-bezier(0.22, 1, 0.36, 1)'
+                        : 'none',
+                    willChange: isDiscDragging || isDiscAnimating ? 'transform' : 'auto',
+                  }"
+                >
+                  <div
+                    v-for="slot in carouselItems"
+                    :key="slot.key"
+                    class="absolute inset-0 flex items-center justify-center"
+                    :style="{
+                      transform: `translate3d(${slot.offsetIndex * 100}%, 0, 0)`,
+                    }"
+                  >
+                    <div
+                      class="relative w-68 sm:w-72 aspect-square flex items-center justify-center cursor-pointer"
+                      :style="getDiscSlotStyle(slot.offsetIndex)"
+                      @click="slot.offsetIndex === 0 && handleCoverTap()"
+                    >
+                      <!-- Soft Ambient Outer Halo Ring -->
+                      <div
+                        class="pointer-events-none absolute -inset-2 rounded-full bg-white/[0.06] ring-1 ring-white/10 shadow-[0_20px_54px_rgba(0,0,0,0.62)]"
+                      ></div>
+
+                      <!-- Spinning Vinyl Platter (only center active disc rotates; pauses in place) -->
+                      <div
+                        class="animate-vinyl relative h-full w-full rounded-full flex items-center justify-center overflow-hidden bg-[#0b0c10] ring-1 ring-white/15 shadow-2xl"
+                        :style="{
+                          animationDuration: '22s',
+                          animationPlayState:
+                            slot.offsetIndex === 0 && player.isPlaying && !isDiscDragging && !isDiscAnimating
+                              ? 'running'
+                              : 'paused',
+                          backgroundImage:
+                            'repeating-radial-gradient(circle at center, rgba(255,255,255,0.045) 0px, rgba(255,255,255,0.045) 1px, transparent 2px, transparent 5px)',
+                        }"
+                      >
+                        <!-- Subtle Diagonal Specular Sheen on Vinyl Grooves -->
+                        <div
+                          class="pointer-events-none absolute inset-0 rounded-full"
+                          style="
+                            background: linear-gradient(
+                              135deg,
+                              rgba(255, 255, 255, 0.14) 0%,
+                              rgba(255, 255, 255, 0.02) 32%,
+                              transparent 50%,
+                              rgba(255, 255, 255, 0.08) 82%,
+                              rgba(255, 255, 255, 0.02) 100%
+                            );
+                          "
+                        ></div>
+
+                        <!-- Circular Album Artwork Center Label -->
+                        <div
+                          class="relative h-[68%] w-[68%] rounded-full overflow-hidden ring-[3px] ring-[#14161d] shadow-[0_0_0_1px_rgba(255,255,255,0.14)]"
+                        >
+                          <img
+                            :src="slot.track?.cover || '/logo.png'"
+                            :alt="slot.track?.title || 'cover'"
+                            class="h-full w-full object-cover"
+                            @error="(e) => ((e.target as HTMLImageElement).src = '/logo.png')"
+                          />
+                          <!-- Delicate Center Spindle Hole -->
+                          <div
+                            class="pointer-events-none absolute inset-0 flex items-center justify-center"
+                          >
+                            <div
+                              class="h-6 w-6 rounded-full bg-[#0c0e14]/85 ring-2 ring-white/25 backdrop-blur-xs flex items-center justify-center shadow-inner"
+                            >
+                              <div class="h-1.5 w-1.5 rounded-full bg-white/35"></div>
+                            </div>
+                          </div>
+                        </div>
+                      </div>
+                    </div>
+                  </div>
+                </div>
               </div>
+
+              <Transition :name="trackTransition" mode="out-in">
+                <div
+                  :key="player.currentTrack.id || player.currentTrack.hash"
+                  class="w-full text-center space-y-1.5"
+                >
+                  <h2 class="text-lg sm:text-xl font-extrabold tracking-tight truncate">
+                    {{ player.currentTrack.title }}
+                  </h2>
+                  <p class="text-xs sm:text-sm text-white/70 truncate">
+                    <button
+                      type="button"
+                      class="hover:underline hover:text-white active:opacity-75 transition"
+                      @click="
+                        player.openArtist(
+                          player.currentTrack.artist.split(/\s*(?:\/|、|&|,|，)\s*/)[0] ||
+                            player.currentTrack.artist,
+                        )
+                      "
+                    >
+                      {{ player.currentTrack.artist }}
+                    </button>
+                    <span v-if="player.currentTrack.album"> · {{ player.currentTrack.album }}</span>
+                  </p>
+
+                  <!-- Interactive Quality, Danmaku & Subtle FM Pills -->
+                  <div class="pt-0.5 flex items-center justify-center gap-2 flex-wrap">
+                    <span
+                      v-if="player.isPersonalFm"
+                      class="inline-flex items-center gap-1 rounded-md px-2 py-0.5 text-[10px] font-medium bg-white/8 text-white/60 border border-white/10"
+                    >
+                      <Radio class="h-2.5 w-2.5" />
+                      FM
+                    </span>
+                    <button
+                      type="button"
+                      class="rounded-md px-2 py-0.5 text-[11px] font-bold bg-sky-400/20 text-sky-200 border border-sky-300/30 active:scale-95 transition"
+                      @click="player.openQualitySelector()"
+                    >
+                      {{ player.activeQualityLabel }} · {{ player.activeQualityBadge }} ▾
+                    </button>
+                    <button
+                      type="button"
+                      class="rounded-md px-2 py-0.5 text-[11px] font-bold border transition"
+                      :class="
+                        settings.showDanmaku
+                          ? 'bg-emerald-400/20 text-emerald-300 border-emerald-300/30'
+                          : 'bg-white/10 text-white/50 border-white/10'
+                      "
+                      @click="settings.showDanmaku = !settings.showDanmaku"
+                    >
+                      弹幕 {{ settings.showDanmaku ? 'ON' : 'OFF' }}
+                    </button>
+                  </div>
+
+                  <p
+                    v-if="smoothActiveLyricIndex >= 0 && player.lyrics[smoothActiveLyricIndex]"
+                    class="pt-1 text-xs sm:text-sm text-white/80 font-medium truncate cursor-pointer"
+                    @click="viewTab = 'lyric'"
+                  >
+                    {{ player.lyrics[smoothActiveLyricIndex].text }}
+                  </p>
+                </div>
+              </Transition>
             </div>
 
-            <div class="w-full text-center space-y-1.5">
-              <h2 class="text-xl font-extrabold tracking-tight truncate">
-                {{ player.currentTrack.title }}
-              </h2>
-              <p class="text-sm text-white/70 truncate">
-                <button
-                  type="button"
-                  class="hover:underline hover:text-white active:opacity-75 transition"
-                  @click="
-                    player.openArtist(
-                      player.currentTrack.artist.split(/\s*(?:\/|、|&|,|，)\s*/)[0] ||
-                        player.currentTrack.artist,
-                    )
-                  "
-                >
-                  {{ player.currentTrack.artist }}
-                </button>
-                <span v-if="player.currentTrack.album"> · {{ player.currentTrack.album }}</span>
-              </p>
-
-              <!-- Interactive Quality & Danmaku Pills -->
-              <div class="pt-1 flex items-center justify-center gap-2 flex-wrap">
-                <button
-                  type="button"
-                  class="rounded-md px-2 py-0.5 text-[11px] font-bold bg-sky-400/20 text-sky-200 border border-sky-300/30 active:scale-95 transition"
-                  @click="player.openQualitySelector()"
-                >
-                  {{ player.activeQualityLabel }} · {{ player.activeQualityBadge }} ▾
-                </button>
-                <button
-                  type="button"
-                  class="rounded-md px-2 py-0.5 text-[11px] font-bold border transition"
-                  :class="
-                    settings.showDanmaku
-                      ? 'bg-emerald-400/20 text-emerald-300 border-emerald-300/30'
-                      : 'bg-white/10 text-white/50 border-white/10'
-                  "
-                  @click="settings.showDanmaku = !settings.showDanmaku"
-                >
-                  弹幕 {{ settings.showDanmaku ? 'ON' : 'OFF' }}
-                </button>
-              </div>
-
-              <p
-                v-if="player.activeLyricIndex >= 0 && player.lyrics[player.activeLyricIndex]"
-                class="pt-2 text-sm text-white/90 font-medium line-clamp-1 cursor-pointer"
-                @click="viewTab = 'lyric'"
-              >
-                {{ player.lyrics[player.activeLyricIndex].text }}
-              </p>
-            </div>
-          </div>
-
-          <!-- AMLL WORD-BY-WORD LYRICS VIEW -->
-          <div
-            v-else
-            ref="lyricContainerRef"
-            class="h-full overflow-y-auto no-scrollbar py-24 space-y-5"
-          >
+            <!-- AMLL WORD-BY-WORD LYRICS VIEW -->
+            <div
+              v-else
+              key="lyric"
+              ref="lyricContainerRef"
+              class="h-full overflow-y-auto no-scrollbar py-24 space-y-5"
+            >
             <div
               v-for="(line, idx) in player.lyrics"
               :key="idx + '-' + line.timeMs"
-              :data-active-lyric="idx === player.activeLyricIndex"
+              :data-active-lyric="idx === smoothActiveLyricIndex"
               class="amll-line cursor-pointer pr-4"
               :class="
-                idx === player.activeLyricIndex
+                idx === smoothActiveLyricIndex
                   ? 'amll-line-active'
-                  : Math.abs(idx - player.activeLyricIndex) === 1
+                  : Math.abs(idx - smoothActiveLyricIndex) === 1
                     ? 'amll-line-near'
                     : 'amll-line-inactive'
               "
               @click="player.seekTo(line.timeMs / 1000)"
             >
               <div
-                v-if="idx === player.activeLyricIndex && line.words && line.words.length > 0"
-                class="text-2xl font-extrabold leading-snug tracking-tight"
+                v-if="idx === smoothActiveLyricIndex && line.words && line.words.length > 0"
+                class="text-[22px] font-bold leading-snug tracking-tight"
               >
                 <span
                   v-for="(w, wIdx) in line.words"
                   :key="wIdx"
                   class="inline"
-                  :style="{
-                    backgroundImage: `linear-gradient(90deg, #ffffff ${getWordFillPercent(w)}%, rgba(255,255,255,0.42) ${getWordFillPercent(w)}%)`,
-                    WebkitBackgroundClip: 'text',
-                    backgroundClip: 'text',
-                    color: 'transparent',
-                  }"
+                  :style="getWordGradientStyle(w)"
                 >
                   {{ w.text }}
                 </span>
               </div>
               <div
                 v-else
-                class="font-bold leading-snug tracking-tight"
-                :class="idx === player.activeLyricIndex ? 'text-2xl text-white' : 'text-lg text-white/85'"
+                class="text-[22px] font-bold leading-snug tracking-tight"
+                :class="idx === smoothActiveLyricIndex ? 'text-white' : 'text-white/90'"
               >
                 {{ line.text }}
               </div>
@@ -332,17 +901,22 @@ const danmakuPool = computed(() => player.hotComments.slice(0, 6));
               </p>
             </div>
           </div>
+          </Transition>
         </div>
 
         <!-- Bottom Bar -->
-        <div class="relative z-10 px-6 pb-5 pt-2 space-y-3">
-          <!-- Visualizer Bars -->
-          <div class="flex items-end justify-between h-8 gap-1 px-1 opacity-75">
+        <div class="relative z-10 px-6 pb-3.5 pt-1 space-y-2">
+          <!-- Center-Out Symmetric Audio FFT Visualizer Bars (60fps GPU scaleY) -->
+          <div class="flex items-end justify-between h-6 gap-[3px] px-1">
             <span
               v-for="(val, idx) in spectrumBars"
               :key="idx"
-              class="flex-1 rounded-full bg-white/65 transition-all duration-75"
-              :style="{ height: `${Math.max(8, Math.round(val * 100))}%` }"
+              class="flex-1 h-full rounded-full origin-bottom bg-gradient-to-t from-white/40 to-white/90"
+              :style="{
+                transform: `scaleY(${Math.max(0.08, val).toFixed(3)})`,
+                opacity: (0.45 + val * 0.55).toFixed(2),
+                willChange: 'transform',
+              }"
             ></span>
           </div>
 
@@ -350,11 +924,16 @@ const danmakuPool = computed(() => player.hotComments.slice(0, 6));
           <div class="flex items-center justify-between px-1">
             <button
               type="button"
-              class="p-2 rounded-full transition active:scale-90"
+              class="relative p-2 rounded-full transition active:scale-90"
               :class="isFav ? 'text-rose-400' : 'text-white/75'"
-              @click="library.toggleFavorite(player.currentTrack)"
+              @click="handleToggleFav"
             >
-              <Heart class="h-5 w-5" :fill="isFav ? 'currentColor' : 'none'" />
+              <span v-if="heartPopping" class="heart-burst-ring"></span>
+              <Heart
+                class="h-5 w-5"
+                :class="{ 'animate-heart-pop': heartPopping }"
+                :fill="isFav ? 'currentColor' : 'none'"
+              />
             </button>
 
             <button
@@ -456,14 +1035,14 @@ const danmakuPool = computed(() => player.hotComments.slice(0, 6));
             <button
               type="button"
               class="p-3 rounded-full text-white active:scale-90 transition"
-              @click="player.playPrev()"
+              @click="handlePrevTrack"
             >
               <SkipBack class="h-6 w-6 fill-current" />
             </button>
 
             <button
               type="button"
-              class="h-16 w-16 rounded-full bg-white text-slate-900 flex items-center justify-center shadow-xl active:scale-95 transition"
+              class="h-16 w-16 rounded-full bg-white text-slate-900 flex items-center justify-center shadow-xl active:scale-90 transition-transform duration-200"
               @click="player.togglePlay()"
             >
               <Loader2 v-if="player.isLoading" class="h-7 w-7 animate-spin" />
@@ -474,7 +1053,7 @@ const danmakuPool = computed(() => player.hotComments.slice(0, 6));
             <button
               type="button"
               class="p-3 rounded-full text-white active:scale-90 transition"
-              @click="player.playNext()"
+              @click="handleNextTrack"
             >
               <SkipForward class="h-6 w-6 fill-current" />
             </button>

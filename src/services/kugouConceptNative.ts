@@ -435,6 +435,21 @@ let cachedVerifyTokenKey = '';
 let cachedVerifyAuth = '';
 let cachedVerifyAt = 0;
 
+export class KuGouTokenExpiredError extends Error {
+  readonly code = 'TOKEN_EXPIRED';
+  constructor(message = '酷狗登录凭证已过期，请前往「设置」退出并重新扫码登录') {
+    super(message);
+    this.name = 'KuGouTokenExpiredError';
+  }
+}
+
+export function isKuGouTokenExpiredError(err: unknown): boolean {
+  if (!err) return false;
+  if (err instanceof KuGouTokenExpiredError) return true;
+  const msg = String((err as Error)?.message || err);
+  return /token\s*invalid|35005|登录凭证已过期/i.test(msg);
+}
+
 async function getNativeUserVerifyAuth(user: UserProfile): Promise<string> {
   const key = `${user.userid}:${user.token}`;
   if (cachedVerifyTokenKey === key && cachedVerifyAuth && Date.now() - cachedVerifyAt < 300_000) {
@@ -454,9 +469,18 @@ async function getNativeUserVerifyAuth(user: UserProfile): Promise<string> {
     userid: user.userid,
   });
 
+  const errCode = Number(res?.error_code || res?.errcode || 0);
+  const dataStr = typeof res?.data === 'string' ? res.data : '';
+  if (errCode === 35005 || errCode === 20018 || /token\s*invalid/i.test(dataStr)) {
+    cachedVerifyTokenKey = '';
+    cachedVerifyAuth = '';
+    cachedVerifyAt = 0;
+    throw new KuGouTokenExpiredError();
+  }
+
   const auth = String(res?.data?.auth || '').trim();
   if (!auth) {
-    throw new Error(res?.msg || res?.error_msg || '获取歌曲播放授权失败');
+    throw new Error(res?.msg || res?.error_msg || dataStr || '获取歌曲播放授权失败');
   }
 
   cachedVerifyTokenKey = key;

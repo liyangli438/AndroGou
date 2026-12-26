@@ -60,6 +60,8 @@ function kugouDirectProxyPlugin(): Plugin {
           const val = proxyRes.headers[h];
           if (val) res.setHeader(h, val);
         }
+        res.setHeader('X-Final-Url', target.toString());
+        res.setHeader('Access-Control-Expose-Headers', 'X-Final-Url');
         res.setHeader('Access-Control-Allow-Origin', '*');
         proxyRes.pipe(res);
       },

@@ -5,12 +5,22 @@ import {
   fetchNativePersonalFm,
   fetchTrackQualityOptions,
   getUserQualityMembership,
+  isKuGouTokenExpiredError,
   loginNativeByMobileCode,
   resolveNativeAuthMergeSongUrls,
   sendNativeMobileCode,
   type NativePersonalFmOptions,
 } from '@/services/kugouConceptNative';
 import { parseAnyLyrics } from '@/utils/lyrics';
+import {
+  detectPlaylistInput,
+  fetchNeteasePlaylist,
+  fetchQqPlaylist,
+  resolveShortPlaylistLink,
+  type ExternalPlatform,
+  type ExternalTrackSeed,
+  type ParsedExternalPlaylist,
+} from '@/services/externalPlaylist';
 import type {
   AlbumItem,
   ApiMode,
@@ -377,9 +387,9 @@ export async function getAlbumTracks(albumId: string): Promise<Track[]> {
 function buildPlayableCandidates(rawUrls: string[]): string[] {
   const unique = [...new Set(rawUrls.map((u) => u.trim()).filter(Boolean))];
   if (isNativeAndroid()) return unique;
-  // In Web browsers, append local loopback proxy candidates so even Chrome HTTPS-Only mode never fails on http://fs.youthandroid*.kugou.com!
+  // In Web browsers, prefer same-origin proxy first so Web Audio API AnalyserNode can read real FFT spectrum without CORS muting, with direct CDN URLs as fallback.
   const proxied = unique.map((u) => `/__kg_proxy__?url=${encodeURIComponent(u)}`);
-  return [...unique, ...proxied];
+  return [...proxied, ...unique];
 }
 
 //Descending fallback order matching EchoMusic desktop compatibilityMode
@@ -463,6 +473,7 @@ export async function resolveTrackPlayUrl(
     : buildCandidateQualities(preferredQuality);
 
   // Step 2: Logged-in EchoMusic 3-step Auth Merge (/v1/user_verify -> /v1/authorization -> /tracker/v5/url)
+  let tokenExpired = false;
   if (membership.isLoggedIn && user && apiConfig.mode !== 'server') {
     for (const q of candidateQualities) {
       const opt = qualityOptions.find((o) => o.quality === q);
@@ -489,13 +500,17 @@ export async function resolveTrackPlayUrl(
                 : undefined,
           };
         }
-      } catch {
+      } catch (err) {
+        if (isKuGouTokenExpiredError(err)) {
+          tokenExpired = true;
+          break;
+        }
         // try next candidate quality
       }
     }
 
     // Compatibility empty-quality probe (normalizes to 128 on KuGou tracker)
-    if (!strictQuality) {
+    if (!strictQuality && !tokenExpired) {
       try {
         const urls = await resolveNativeAuthMergeSongUrls(track.hash, '', user, {
           albumId: enrichedAlbumId,
@@ -510,7 +525,10 @@ export async function resolveTrackPlayUrl(
             duration: enrichedDuration,
           };
         }
-      } catch {
+      } catch (err) {
+        if (isKuGouTokenExpiredError(err)) {
+          tokenExpired = true;
+        }
         // fall through
       }
     }
@@ -584,6 +602,9 @@ export async function resolveTrackPlayUrl(
     }
   }
 
+  if (tokenExpired) {
+    throw new Error('登录凭证已过期，请前往「设置」退出后重新扫码登录');
+  }
   if (!membership.isLoggedIn) {
     throw new Error('🔒 该曲目需登录播放，请前往「设置」扫码登录（概念版登录后可免费畅听标准音质）');
   }
@@ -710,22 +731,158 @@ export async function getPersonalFmBatch(opts: NativePersonalFmOptions = {}): Pr
   return pool.sort(() => Math.random() - 0.5).slice(0, 12);
 }
 
+function normalizeCompareText(str: string): string {
+  return str
+    .toLowerCase()
+    .replace(/[\s\(\)（）【】\[\]《》"'·\-_,，.。!！?？/\\&]+/g, '');
+}
+
+function pickBestMatchedTrack(candidates: Track[], seed: ExternalTrackSeed): Track | null {
+  if (!candidates || candidates.length === 0) return null;
+  const targetTitle = normalizeCompareText(seed.title);
+  const targetArtists = seed.artist
+    .split(/\s*(?:\/|、|&|,|，)\s*/)
+    .map(normalizeCompareText)
+    .filter(Boolean);
+
+  let bestTrack = candidates[0];
+  let bestScore = -999;
+
+  for (let i = 0; i < candidates.length; i++) {
+    const c = candidates[i];
+    const cTitle = normalizeCompareText(c.title);
+    const cArtist = normalizeCompareText(c.artist);
+    let score = Math.max(0, 10 - i * 2);
+
+    if (targetTitle && cTitle === targetTitle) {
+      score += 50;
+    } else if (targetTitle && (cTitle.includes(targetTitle) || targetTitle.includes(cTitle))) {
+      score += 26;
+    }
+
+    if (targetArtists.length > 0) {
+      const hitArtist = targetArtists.some((a) => a && cArtist.includes(a));
+      if (hitArtist) score += 35;
+    }
+
+    // Prefer original tracks over instrumental/karaoke/DJ covers unless seed itself asks for them
+    const rawLower = c.title.toLowerCase();
+    const seedLower = seed.title.toLowerCase();
+    if (/(伴奏|纯音乐|dj|remix|翻唱|live)/i.test(rawLower) && !/(伴奏|纯音乐|dj|remix|翻唱|live)/i.test(seedLower)) {
+      score -= 18;
+    }
+
+    if (score > bestScore) {
+      bestScore = score;
+      bestTrack = c;
+    }
+  }
+
+  return bestTrack;
+}
+
+async function matchExternalSeedsToKuGou(
+  seeds: ExternalTrackSeed[],
+  onProgress?: (done: number, total: number, stage?: string) => void,
+  stagePrefix = '正在智能匹配曲库',
+): Promise<Track[]> {
+  const results: (Track | null)[] = new Array(seeds.length).fill(null);
+  let completed = 0;
+  const CONCURRENCY = 5;
+  let cursor = 0;
+
+  async function worker() {
+    while (cursor < seeds.length) {
+      const idx = cursor++;
+      const seed = seeds[idx];
+      const query = seed.artist ? `${seed.title} ${seed.artist}` : seed.title;
+      try {
+        let candidates = await searchSongs(query, 1, 5);
+        if (candidates.length === 0 && seed.artist) {
+          candidates = await searchSongs(seed.title, 1, 5);
+        }
+        results[idx] = pickBestMatchedTrack(candidates, seed);
+      } catch {
+        results[idx] = null;
+      } finally {
+        completed++;
+        onProgress?.(completed, seeds.length, stagePrefix);
+      }
+    }
+  }
+
+  const workers = Array.from({ length: Math.min(CONCURRENCY, seeds.length) }, () => worker());
+  await Promise.all(workers);
+
+  const dedup = new Set<string>();
+  const matched: Track[] = [];
+  for (const t of results) {
+    if (!t) continue;
+    const key = t.hash || t.id;
+    if (dedup.has(key)) continue;
+    dedup.add(key);
+    matched.push(t);
+  }
+  return matched;
+}
+
 export async function importExternalPlaylist(
   input: string,
   customName?: string,
-  onProgress?: (done: number, total: number) => void,
+  onProgress?: (done: number, total: number, stage?: string) => void,
+  preferredPlatform: ExternalPlatform = 'auto',
 ): Promise<Playlist> {
   const trimmed = input.trim();
+  let detected = detectPlaylistInput(trimmed, preferredPlatform);
 
-  const kgSpecialMatch =
-    trimmed.match(/special\/single\/(\d+)/i) ||
-    trimmed.match(/plist\/list\/(\d+)/i) ||
-    trimmed.match(/specialid=(\d+)/i) ||
-    (/^\d{5,12}$/.test(trimmed) ? [trimmed, trimmed] : null);
+  // 1. Expand short links (163cn.tv / c6.y.qq.com / kugou short links)
+  if (detected.kind === 'shortlink' && detected.url) {
+    onProgress?.(0, 0, '正在展开分享短链接...');
+    detected = await resolveShortPlaylistLink(detected.url);
+  }
 
-  if (kgSpecialMatch?.[1]) {
+  // 2. NetEase Cloud Music / QQ Music direct playlist fetch -> smart KuGou match
+  if ((detected.kind === 'netease' || detected.kind === 'qq') && detected.id) {
+    const platformName = detected.kind === 'netease' ? '网易云音乐' : 'QQ音乐';
+    onProgress?.(0, 0, `正在读取${platformName}歌单曲目...`);
+    const parsed: ParsedExternalPlaylist =
+      detected.kind === 'netease'
+        ? await fetchNeteasePlaylist(detected.id)
+        : await fetchQqPlaylist(detected.id);
+
+    const matchedTracks = await matchExternalSeedsToKuGou(
+      parsed.seeds,
+      onProgress,
+      `已解析「${parsed.name}」，正在匹配曲库`,
+    );
+
+    if (matchedTracks.length === 0) {
+      throw new Error(`已读取「${parsed.name}」（${parsed.seeds.length} 首），但暂未在曲库中匹配到歌曲`);
+    }
+
+    const extraNote =
+      parsed.totalCount > parsed.seeds.length
+        ? `（原歌单共 ${parsed.totalCount} 首，已导入前 ${parsed.seeds.length} 首并成功匹配 ${matchedTracks.length} 首）`
+        : `（成功匹配 ${matchedTracks.length}/${parsed.seeds.length} 首）`;
+
+    return {
+      id: `user-import-${Date.now()}`,
+      name: customName?.trim() || parsed.name,
+      description: `${parsed.sourceLabel} ${extraNote}`,
+      cover: parsed.cover && parsed.cover !== '/logo.png' ? parsed.cover : matchedTracks[0]?.cover || '/logo.png',
+      creator: parsed.creator || platformName,
+      trackCount: matchedTracks.length,
+      tracks: matchedTracks,
+      isUserCreated: true,
+      externalSource: parsed.sourceLabel,
+    };
+  }
+
+  // 3. KuGou direct playlist ID / link
+  if (detected.kind === 'kugou' && detected.id) {
+    onProgress?.(0, 0, '正在直连读取酷狗歌单...');
     try {
-      const detail = await getPlaylistDetail(kgSpecialMatch[1]);
+      const detail = await getPlaylistDetail(detected.id);
       if (detail.tracks && detail.tracks.length > 0) {
         return {
           ...detail,
@@ -736,30 +893,32 @@ export async function importExternalPlaylist(
         };
       }
     } catch {
-      // continue
+      if (preferredPlatform === 'kugou') {
+        throw new Error('未能读取该酷狗歌单，请检查歌单 ID 是否正确');
+      }
     }
   }
 
+  // 4. Plain text list ("歌手 - 歌名" or "歌名 - 歌手")
   const lines = trimmed
     .split(/\r?\n/)
     .map((l) => l.replace(/^\s*\d+[\.\、\-\)\s]+/, '').trim())
     .filter((l) => l.length >= 2 && !/^https?:\/\//i.test(l))
-    .slice(0, 30);
+    .slice(0, 80);
 
   if (lines.length === 0) {
-    throw new Error('请输入有效的酷狗歌单链接/ID，或每行粘贴一首「歌名 - 歌手」文本列表');
+    throw new Error('请粘贴网易云 / QQ音乐 / 酷狗歌单链接或 ID，或每行一首曲目文本');
   }
 
-  const matchedTracks: Track[] = [];
-  for (let i = 0; i < lines.length; i++) {
-    onProgress?.(i + 1, lines.length);
-    try {
-      const res = await searchSongs(lines[i], 1, 3);
-      if (res[0]) matchedTracks.push(res[0]);
-    } catch {
-      // skip
+  const textSeeds: ExternalTrackSeed[] = lines.map((line) => {
+    const parts = line.split(/\s*[-—–]\s*/);
+    if (parts.length >= 2) {
+      return { title: parts.slice(1).join(' - ').trim(), artist: parts[0].trim() };
     }
-  }
+    return { title: line, artist: '' };
+  });
+
+  const matchedTracks = await matchExternalSeedsToKuGou(textSeeds, onProgress, '正在智能匹配曲库');
 
   if (matchedTracks.length === 0) {
     throw new Error('未能匹配到对应曲目，请检查歌名格式');
@@ -768,7 +927,7 @@ export async function importExternalPlaylist(
   return {
     id: `user-import-${Date.now()}`,
     name: customName?.trim() || `导入歌单 (${matchedTracks.length}首)`,
-    description: `通过 EchoMusic 智能匹配导入，共匹配 ${matchedTracks.length}/${lines.length} 首歌曲`,
+    description: `通过 AndroGou 智能匹配导入，共匹配 ${matchedTracks.length}/${lines.length} 首歌曲`,
     cover: matchedTracks[0]?.cover || '/logo.png',
     creator: '我导入的歌单',
     trackCount: matchedTracks.length,

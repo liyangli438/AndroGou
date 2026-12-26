@@ -23,6 +23,8 @@
   --sq-text: #4A4A52;
   --safe-top: env(safe-area-inset-top, 0px);
   --safe-bottom: env(safe-area-inset-bottom, 0px);
+  --ease-spring: cubic-bezier(0.22, 1, 0.36, 1);
+  --ease-bounce: cubic-bezier(0.34, 1.56, 0.64, 1);
 }
 
 html.dark {
@@ -49,6 +51,11 @@ html.dark {
 * {
   -webkit-tap-highlight-color: transparent;
   box-sizing: border-box;
+}
+
+img {
+  -webkit-user-drag: none;
+  user-select: none;
 }
 
 html,
@@ -147,43 +154,318 @@ body,
   animation: vinyl-spin 18s linear infinite;
 }
 
-/* Floating Danmaku comments animation */
-@keyframes echo-danmaku {
-  from {
-    transform: translateX(100vw);
+/* ==========================================
+   Flagship Interactive Motion System
+   ========================================== */
+
+/* 1. Heartbeat micro-pop + subtle rose ripple */
+@keyframes heart-pop {
+  0% {
+    transform: scale(1);
   }
-  to {
-    transform: translateX(-120%);
+  28% {
+    transform: scale(1.38);
+  }
+  58% {
+    transform: scale(0.88);
+  }
+  82% {
+    transform: scale(1.1);
+  }
+  100% {
+    transform: scale(1);
   }
 }
 
-.danmaku-item {
-  white-space: nowrap;
-  animation: echo-danmaku linear infinite;
+@keyframes heart-ripple {
+  0% {
+    transform: scale(0.65);
+    opacity: 0.7;
+  }
+  100% {
+    transform: scale(1.95);
+    opacity: 0;
+  }
+}
+
+.animate-heart-pop {
+  animation: heart-pop 0.44s var(--ease-bounce);
+}
+
+.heart-burst-ring {
+  position: absolute;
+  inset: 0;
+  border-radius: 9999px;
+  border: 1.5px solid rgba(244, 63, 94, 0.72);
+  pointer-events: none;
+  animation: heart-ripple 0.48s var(--ease-spring) forwards;
+}
+
+/* 2. Apple-Music-style smooth 3-bar audio equalizer */
+@keyframes eq-wave-1 {
+  0%, 100% {
+    transform: scaleY(0.32);
+  }
+  45% {
+    transform: scaleY(0.95);
+  }
+  75% {
+    transform: scaleY(0.5);
+  }
+}
+
+@keyframes eq-wave-2 {
+  0%, 100% {
+    transform: scaleY(0.85);
+  }
+  38% {
+    transform: scaleY(0.3);
+  }
+  70% {
+    transform: scaleY(1);
+  }
+}
+
+@keyframes eq-wave-3 {
+  0%, 100% {
+    transform: scaleY(0.45);
+  }
+  50% {
+    transform: scaleY(0.9);
+  }
+  82% {
+    transform: scaleY(0.28);
+  }
+}
+
+.echo-eq {
+  display: inline-flex;
+  align-items: flex-end;
+  gap: 2px;
+  height: 12px;
+}
+
+.echo-eq-bar {
+  width: 2px;
+  height: 100%;
+  border-radius: 9999px;
+  transform-origin: bottom center;
   will-change: transform;
 }
 
-/* Apple-Music-like Lyrics blur & active scale */
+.echo-eq-bar:nth-child(1) {
+  animation: eq-wave-1 0.85s ease-in-out infinite;
+}
+.echo-eq-bar:nth-child(2) {
+  animation: eq-wave-2 0.72s ease-in-out infinite;
+}
+.echo-eq-bar:nth-child(3) {
+  animation: eq-wave-3 0.94s ease-in-out infinite;
+}
+
+/* 3. Direction-aware page transitions (Tab & Swipe Navigation) */
+.page-slide-left-enter-active,
+.page-slide-left-leave-active,
+.page-slide-right-enter-active,
+.page-slide-right-leave-active {
+  transition:
+    transform 0.28s var(--ease-spring),
+    opacity 0.22s ease;
+  will-change: transform, opacity;
+}
+
+.page-slide-left-enter-from {
+  opacity: 0;
+  transform: translate3d(28px, 0, 0);
+}
+.page-slide-left-leave-to {
+  opacity: 0;
+  transform: translate3d(-20px, 0, 0);
+}
+
+.page-slide-right-enter-from {
+  opacity: 0;
+  transform: translate3d(-28px, 0, 0);
+}
+.page-slide-right-leave-to {
+  opacity: 0;
+  transform: translate3d(20px, 0, 0);
+}
+
+.page-fade-enter-active,
+.page-fade-leave-active {
+  transition: opacity 0.2s ease, transform 0.24s var(--ease-spring);
+}
+.page-fade-enter-from {
+  opacity: 0;
+  transform: translate3d(0, 8px, 0);
+}
+.page-fade-leave-to {
+  opacity: 0;
+}
+
+/* 4. Track swipe transition (MiniPlayer / FM Stage / FullPlayer) */
+.track-next-enter-active,
+.track-next-leave-active,
+.track-prev-enter-active,
+.track-prev-leave-active {
+  transition:
+    transform 0.3s var(--ease-spring),
+    opacity 0.22s ease;
+  will-change: transform, opacity;
+}
+
+.track-next-enter-from {
+  opacity: 0;
+  transform: translate3d(24px, 0, 0) scale(0.97);
+}
+.track-next-leave-to {
+  opacity: 0;
+  transform: translate3d(-24px, 0, 0) scale(0.97);
+}
+
+.track-prev-enter-from {
+  opacity: 0;
+  transform: translate3d(-24px, 0, 0) scale(0.97);
+}
+.track-prev-leave-to {
+  opacity: 0;
+  transform: translate3d(24px, 0, 0) scale(0.97);
+}
+
+/* 4b. Circular-arc orbital vinyl swipe transition (FullPlayer Disc) */
+.vinyl-arc-next-enter-active,
+.vinyl-arc-next-leave-active,
+.vinyl-arc-prev-enter-active,
+.vinyl-arc-prev-leave-active {
+  transform-origin: 50% 235%;
+  transition:
+    transform 0.44s cubic-bezier(0.22, 1, 0.36, 1),
+    opacity 0.32s ease;
+  will-change: transform, opacity;
+}
+
+.vinyl-arc-next-enter-from {
+  opacity: 0;
+  transform: rotate(24deg) scale(0.92);
+}
+.vinyl-arc-next-leave-to {
+  opacity: 0;
+  transform: rotate(-24deg) scale(0.92);
+}
+
+.vinyl-arc-prev-enter-from {
+  opacity: 0;
+  transform: rotate(-24deg) scale(0.92);
+}
+.vinyl-arc-prev-leave-to {
+  opacity: 0;
+  transform: rotate(24deg) scale(0.92);
+}
+
+/* 5. Spring pressable cards & micro-lift */
+.echo-pressable {
+  transition:
+    transform 0.26s var(--ease-spring),
+    box-shadow 0.26s var(--ease-spring),
+    background-color 0.2s ease;
+}
+.echo-pressable:active {
+  transform: scale(0.975);
+}
+
+/* 6. Gentle tab icon pop on activation */
+@keyframes tab-icon-pop {
+  0% {
+    transform: translateY(0) scale(1);
+  }
+  45% {
+    transform: translateY(-2.5px) scale(1.12);
+  }
+  100% {
+    transform: translateY(0) scale(1);
+  }
+}
+.animate-tab-pop {
+  animation: tab-icon-pop 0.34s var(--ease-bounce);
+}
+
+/* 7. FullPlayer Cover <-> Lyrics view morph */
+.player-pane-enter-active,
+.player-pane-leave-active {
+  transition:
+    opacity 0.26s var(--ease-spring),
+    transform 0.3s var(--ease-spring);
+}
+.player-pane-enter-from {
+  opacity: 0;
+  transform: scale(0.96) translateY(8px);
+}
+.player-pane-leave-to {
+  opacity: 0;
+  transform: scale(0.97) translateY(-6px);
+}
+
+/* 8. Subtle section switch transition */
+.section-swap-enter-active,
+.section-swap-leave-active {
+  transition:
+    opacity 0.2s ease,
+    transform 0.26s var(--ease-spring);
+}
+.section-swap-enter-from {
+  opacity: 0;
+  transform: translateY(6px);
+}
+.section-swap-leave-to {
+  opacity: 0;
+  transform: translateY(-4px);
+}
+
+/* Floating Danmaku comments animation (constant-speed single-pass, zero collision) */
+@keyframes echo-danmaku-pass {
+  0% {
+    transform: translate3d(0, 0, 0);
+  }
+  100% {
+    transform: translate3d(var(--danmaku-travel, -760px), 0, 0);
+  }
+}
+
+.danmaku-lane-mask {
+  -webkit-mask-image: linear-gradient(90deg, transparent 0%, #000 9%, #000 91%, transparent 100%);
+  mask-image: linear-gradient(90deg, transparent 0%, #000 9%, #000 91%, transparent 100%);
+}
+
+.danmaku-item {
+  left: 100%;
+  white-space: nowrap;
+  animation-name: echo-danmaku-pass;
+  animation-timing-function: linear;
+  animation-iteration-count: 1;
+  animation-fill-mode: forwards;
+  will-change: transform;
+}
+
+/* Apple-Music-like smooth GPU-only Lyrics transitions (zero reflow, 60fps) */
 .amll-line {
-  transition: transform 0.38s cubic-bezier(0.22, 1, 0.36, 1),
-    opacity 0.38s ease,
-    filter 0.38s ease;
+  transition:
+    transform 0.44s cubic-bezier(0.22, 1, 0.36, 1),
+    opacity 0.38s ease;
   transform-origin: left center;
+  will-change: transform, opacity;
 }
 .amll-line-inactive {
-  opacity: 0.38;
-  filter: blur(0.8px);
-  transform: scale(0.94);
+  opacity: 0.32;
+  transform: scale(0.91);
 }
 .amll-line-near {
-  opacity: 0.62;
-  filter: blur(0.3px);
-  transform: scale(0.97);
+  opacity: 0.56;
+  transform: scale(0.95);
 }
 .amll-line-active {
   opacity: 1;
-  filter: blur(0px);
-  transform: scale(1.02);
+  transform: scale(1.03);
 }
 
 /* Range input styling */

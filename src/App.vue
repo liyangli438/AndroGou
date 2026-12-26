@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { onBeforeUnmount, onMounted } from 'vue';
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
 import { App as CapApp } from '@capacitor/app';
 import { Disc3, Library, Settings2 } from 'lucide-vue-next';
@@ -7,6 +7,7 @@ import { usePlayerStore } from '@/stores/player';
 import { useSettingsStore } from '@/stores/settings';
 import { useLibraryStore } from '@/stores/library';
 import { dispatchBackStack } from '@/utils/backHandler';
+import { useSwipeGesture } from '@/composables/useSwipeGesture';
 import MiniPlayerBar from '@/components/MiniPlayerBar.vue';
 import FullPlayerModal from '@/components/FullPlayerModal.vue';
 import SoundQualitySheet from '@/components/SoundQualitySheet.vue';
@@ -27,6 +28,81 @@ const tabs = [
   { path: '/library', label: '音乐库', icon: Library },
   { path: '/settings', label: '设置', icon: Settings2 },
 ];
+
+const activeTabIndex = computed(() => {
+  if (route.path === '/library') return 1;
+  if (route.path === '/settings') return 2;
+  return 0;
+});
+
+const isRootTabRoute = computed(
+  () => route.path === '/' || route.path === '/library' || route.path === '/settings',
+);
+
+const isSubRoute = computed(() => route.path === '/explore' || route.path === '/fm');
+
+const pageTransitionName = ref<'page-slide-left' | 'page-slide-right' | 'page-fade'>('page-fade');
+let prevTabIndex = activeTabIndex.value;
+let prevPath = route.path;
+
+watch(
+  () => route.path,
+  (nextPath) => {
+    const nextIdx = nextPath === '/library' ? 1 : nextPath === '/settings' ? 2 : 0;
+    if (nextPath !== prevPath) {
+      if (nextIdx > prevTabIndex) {
+        pageTransitionName.value = 'page-slide-left';
+      } else if (nextIdx < prevTabIndex) {
+        pageTransitionName.value = 'page-slide-right';
+      } else if (nextPath === '/' && (prevPath === '/explore' || prevPath === '/fm')) {
+        pageTransitionName.value = 'page-slide-right';
+      } else if (prevPath === '/' && (nextPath === '/explore' || nextPath === '/fm')) {
+        pageTransitionName.value = 'page-slide-left';
+      } else {
+        pageTransitionName.value = 'page-fade';
+      }
+      prevTabIndex = nextIdx;
+      prevPath = nextPath;
+    }
+  },
+);
+
+const hasBlockingOverlay = computed(
+  () =>
+    player.showFullPlayer ||
+    player.showQueueSheet ||
+    player.showCommentsSheet ||
+    player.showQualitySheet ||
+    !!player.pendingDownloadTrack ||
+    !!library.pendingAddTrack ||
+    !!player.activeArtistName,
+);
+
+const mainSwipe = useSwipeGesture({
+  axis: 'x',
+  threshold: 58,
+  velocityThreshold: 0.36,
+  maxOffset: 110,
+  disabled: () => hasBlockingOverlay.value,
+  canSwipeNegative: () => isRootTabRoute.value && activeTabIndex.value < tabs.length - 1,
+  canSwipePositive: () =>
+    (isRootTabRoute.value && activeTabIndex.value > 0) || isSubRoute.value,
+  onSwipeNegative: () => {
+    if (isRootTabRoute.value && activeTabIndex.value < tabs.length - 1) {
+      pageTransitionName.value = 'page-slide-left';
+      router.push(tabs[activeTabIndex.value + 1].path);
+    }
+  },
+  onSwipePositive: () => {
+    if (isSubRoute.value) {
+      pageTransitionName.value = 'page-slide-right';
+      router.push('/');
+    } else if (isRootTabRoute.value && activeTabIndex.value > 0) {
+      pageTransitionName.value = 'page-slide-right';
+      router.push(tabs[activeTabIndex.value - 1].path);
+    }
+  },
+});
 
 let lastRootBackAt = 0;
 
@@ -131,52 +207,93 @@ onBeforeUnmount(() => {
         </div>
       </Transition>
 
-      <!-- Main Scrollable Page Viewport -->
-      <main class="flex-1 overflow-y-auto overflow-x-hidden">
-        <RouterView v-slot="{ Component }">
-          <KeepAlive>
-            <component :is="Component" />
-          </KeepAlive>
-        </RouterView>
+      <!-- Main Scrollable Page Viewport (Swipe Left/Right to Switch Tabs) -->
+      <main
+        class="relative flex-1 overflow-y-auto overflow-x-hidden touch-pan-y select-none"
+        v-bind="mainSwipe.handlers"
+      >
+        <div
+          class="min-h-full"
+          :class="player.currentTrack ? 'pb-24' : ''"
+          :style="{
+            transform: mainSwipe.offset.value
+              ? `translate3d(${mainSwipe.offset.value * 0.42}px, 0, 0)`
+              : undefined,
+            transition: mainSwipe.isDragging.value
+              ? 'none'
+              : 'transform 0.32s cubic-bezier(0.22, 1, 0.36, 1)',
+            willChange: mainSwipe.isDragging.value ? 'transform' : 'auto',
+          }"
+        >
+          <RouterView v-slot="{ Component, route: currentRoute }">
+            <Transition :name="pageTransitionName" mode="out-in">
+              <KeepAlive>
+                <component :is="Component" :key="currentRoute.path" />
+              </KeepAlive>
+            </Transition>
+          </RouterView>
+        </div>
       </main>
 
-      <!-- Floating Mini Player + Bottom Navigation Bar -->
-      <div class="shrink-0 z-30 pt-1" style="padding-bottom: var(--safe-bottom)">
-        <MiniPlayerBar />
+      <!-- Truly Floating Mini Player (overlays content directly with no opaque backdrop box) -->
+      <div
+        v-if="player.currentTrack"
+        class="pointer-events-none absolute inset-x-0 z-30"
+        :style="{ bottom: 'calc(68px + var(--safe-bottom))' }"
+      >
+        <div class="pointer-events-auto">
+          <MiniPlayerBar />
+        </div>
+      </div>
 
-        <nav
-          class="bg-[var(--bg-elevated)] backdrop-blur-2xl border-t echo-hairline px-8 pt-2 pb-1.5 grid grid-cols-3"
+      <!-- Bottom Navigation Bar -->
+      <nav
+        class="shrink-0 z-30 relative bg-[var(--bg-elevated)] backdrop-blur-2xl border-t echo-hairline px-8 pt-2"
+        style="padding-bottom: calc(6px + var(--safe-bottom))"
+      >
+        <!-- Spring Sliding Active Indicator Pill -->
+        <div
+          class="pointer-events-none absolute top-0 left-8 right-8 h-[2px]"
+          aria-hidden="true"
         >
+          <div
+            class="h-full w-1/3 flex justify-center transition-transform duration-300"
+            :style="{
+              transform: `translate3d(${activeTabIndex * 100}%, 0, 0)`,
+              transitionTimingFunction: 'cubic-bezier(0.22, 1, 0.36, 1)',
+            }"
+          >
+            <span class="h-[2px] w-7 rounded-full echo-accent-bg"></span>
+          </div>
+        </div>
+
+        <div class="grid grid-cols-3">
           <button
-            v-for="tab in tabs"
+            v-for="(tab, idx) in tabs"
             :key="tab.path"
             type="button"
-            class="relative flex flex-col items-center justify-center py-1 transition active:scale-95"
-            :class="
-              (route.path === tab.path || (tab.path === '/' && (route.path === '/explore' || route.path === '/fm')))
-                ? 'echo-text'
-                : 'echo-muted'
-            "
+            class="relative flex flex-col items-center justify-center py-1 transition-colors duration-200 active:scale-92"
+            :class="activeTabIndex === idx ? 'echo-text' : 'echo-muted'"
             @click="router.push(tab.path)"
           >
             <component
               :is="tab.icon"
-              class="h-[20px] w-[20px] transition-transform"
-              :stroke-width="
-                (route.path === tab.path || (tab.path === '/' && (route.path === '/explore' || route.path === '/fm')))
-                  ? 2.1
-                  : 1.55
-              "
+              class="h-[20px] w-[20px] transition-transform duration-200"
+              :class="activeTabIndex === idx ? 'animate-tab-pop' : ''"
+              :stroke-width="activeTabIndex === idx ? 2.1 : 1.55"
             />
             <span class="mt-1 text-[10px] font-medium tracking-[0.04em]">{{ tab.label }}</span>
             <span
-              v-if="route.path === tab.path || (tab.path === '/' && (route.path === '/explore' || route.path === '/fm'))"
-              class="mt-0.5 h-[3px] w-[3px] rounded-full echo-accent-bg"
+              class="mt-0.5 h-[3px] w-[3px] rounded-full transition-all duration-300"
+              :class="
+                activeTabIndex === idx
+                  ? 'echo-accent-bg scale-100 opacity-100'
+                  : 'scale-0 opacity-0'
+              "
             ></span>
-            <span v-else class="mt-0.5 h-[3px] w-[3px]"></span>
           </button>
-        </nav>
-      </div>
+        </div>
+      </nav>
 
       <!-- Global Player Overlays -->
       <FullPlayerModal />
