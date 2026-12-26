@@ -4,12 +4,12 @@
 
 ## 1. 项目概览
 - **应用名称**：`AndroGou`（手机桌面纯英文显示，图标采用原版 EchoMusic 风格：纯白底 + 淡蓝双同心细圆环 + 黑字 `Andro` + 蓝字 `Gou` + 底部浅蓝横线）
-- **当前版本**：`v1.0.4` (`versionCode: 5`, `versionName: "1.0.4"`)
+- **当前版本**：`v1.0.5` (`versionCode: 6`, `versionName: "1.0.5"`)
 - **本地工程目录**：`D:\AndroGou`
 - **GitHub 仓库（公开）**：`https://github.com/liyangli438/AndroGou`
-- **最新 Release**：`https://github.com/liyangli438/AndroGou/releases/tag/v1.0.4`
-  - 正式签名版 APK：`AndroGou-v1.0.4-release-signed.apk`
-  - 调试版 APK：`AndroGou-v1.0.4-debug.apk`
+- **最新 Release**：`https://github.com/liyangli438/AndroGou/releases/tag/v1.0.5`
+  - 正式签名版 APK：`AndroGou-v1.0.5-release-signed.apk`
+  - 调试版 APK：`AndroGou-v1.0.5-debug.apk`
 - **技术栈**：Vue 3 + TypeScript + Tailwind CSS v4 + Pinia + Vue Router + Capacitor 7 (`@capacitor/android`, `@capacitor/app`, `@capacitor/filesystem`, `@capacitor/preferences`, `@capacitor/share`, `@capacitor/splash-screen`, `@capacitor/status-bar`) + GitHub Actions 云端自动打包（本机仅装有 Node.js，未装本地 JDK / Android SDK / Git）。
 
 ---

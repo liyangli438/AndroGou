@@ -135,9 +135,9 @@ function handleToggleFav() {
 
 const barSwipe = useSwipeGesture({
   axis: 'x',
-  threshold: 46,
-  velocityThreshold: 0.32,
-  maxOffset: 76,
+  threshold: 36,
+  velocityThreshold: 0.22,
+  maxOffset: 84,
   ignoreSelector: 'input, textarea, select, [data-mini-no-swipe]',
   onSwipeNegative: () => handleNext(),
   onSwipePositive: () => handlePrev(),

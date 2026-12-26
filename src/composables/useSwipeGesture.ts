@@ -16,13 +16,23 @@ export interface SwipeGestureOptions {
 const DEFAULT_IGNORE =
   'input, textarea, select, [contenteditable="true"], [data-swipe-ignore]';
 
-function hasHorizontalScrollableAncestor(target: HTMLElement | null, boundary: HTMLElement | null): boolean {
+interface ClaimableEvent {
+  __echoSwipeClaimedAxis?: 'x' | 'y';
+}
+
+function hasHorizontalScrollableAncestor(
+  target: HTMLElement | null,
+  boundary: HTMLElement | null,
+): boolean {
   let node = target;
   while (node && node !== boundary) {
     if (node.dataset && node.dataset.swipeIgnore !== undefined) return true;
     const style = window.getComputedStyle(node);
     const overflowX = style.overflowX;
-    if ((overflowX === 'auto' || overflowX === 'scroll') && node.scrollWidth > node.clientWidth + 4) {
+    if (
+      (overflowX === 'auto' || overflowX === 'scroll') &&
+      node.scrollWidth > node.clientWidth + 4
+    ) {
       return true;
     }
     node = node.parentElement;
@@ -30,11 +40,18 @@ function hasHorizontalScrollableAncestor(target: HTMLElement | null, boundary: H
   return false;
 }
 
+/**
+ * Mobile-first native-feel swipe gesture composable:
+ * - Uses genuine non-passive `touchmove` (`{ passive: false }`) on mobile WebView/Android/iOS
+ *   so Android WebView NEVER aborts slow horizontal swipes with `pointercancel`.
+ * - Uses `mousedown` + window `mousemove/mouseup` for desktop browser preview.
+ * - Tracks instantaneous release velocity (last ~80ms) + natural thumb angle tolerance.
+ */
 export function useSwipeGesture(options: SwipeGestureOptions = {}) {
   const axis = options.axis ?? 'x';
-  const threshold = options.threshold ?? 54;
-  const velocityThreshold = options.velocityThreshold ?? 0.35;
-  const maxOffset = options.maxOffset ?? 120;
+  const threshold = options.threshold ?? 42;
+  const velocityThreshold = options.velocityThreshold ?? 0.22;
+  const maxOffset = options.maxOffset ?? 130;
   const ignoreSelector = options.ignoreSelector ?? DEFAULT_IGNORE;
 
   const offset = ref(0);
@@ -43,13 +60,22 @@ export function useSwipeGesture(options: SwipeGestureOptions = {}) {
   const swipeDirection = ref<-1 | 0 | 1>(0);
   const didSwipe = ref(false);
 
-  let pointerId: number | null = null;
-  let capturedEl: HTMLElement | null = null;
+  let active = false;
+  let activeMode: 'touch' | 'mouse' | null = null;
+  let activeTouchId: number | null = null;
+  let boundEl: HTMLElement | null = null;
+  let lastTouchEndAt = 0;
+
   let startX = 0;
   let startY = 0;
-  let startTime = 0;
+  let lastX = 0;
+  let lastY = 0;
+  let prevSampleDelta = 0;
+  let prevSampleTime = 0;
+  let currSampleDelta = 0;
+  let currSampleTime = 0;
   let lockedAxis: 'x' | 'y' | null = null;
-  let active = false;
+
   let settleTimer: ReturnType<typeof setTimeout> | null = null;
   let swipeResetTimer: ReturnType<typeof setTimeout> | null = null;
 
@@ -58,14 +84,13 @@ export function useSwipeGesture(options: SwipeGestureOptions = {}) {
     const canNeg = options.canSwipeNegative ? options.canSwipeNegative() : true;
 
     if ((raw > 0 && !canPos) || (raw < 0 && !canNeg)) {
-      // Soft rubber-band resistance at boundaries
       return Math.sign(raw) * Math.min(28, Math.pow(Math.abs(raw), 0.72) * 0.55);
     }
 
     const abs = Math.abs(raw);
     if (abs <= maxOffset) return raw;
     const extra = abs - maxOffset;
-    return Math.sign(raw) * (maxOffset + extra * 0.22);
+    return Math.sign(raw) * (maxOffset + extra * 0.25);
   }
 
   function clearTimers() {
@@ -75,126 +100,153 @@ export function useSwipeGesture(options: SwipeGestureOptions = {}) {
     }
   }
 
-  function onPointerDown(e: PointerEvent) {
-    if (options.disabled?.()) return;
-    // Only primary mouse button or touch/pen
-    if (e.pointerType === 'mouse' && e.button !== 0) return;
+  function detachActiveListeners() {
+    if (boundEl) {
+      boundEl.removeEventListener('touchmove', onNativeTouchMove);
+      boundEl.removeEventListener('touchend', onNativeTouchEnd);
+      boundEl.removeEventListener('touchcancel', onNativeTouchCancel);
+      boundEl = null;
+    }
+    window.removeEventListener('mousemove', onWindowMouseMove);
+    window.removeEventListener('mouseup', onWindowMouseUp);
+  }
 
-    const target = e.target as HTMLElement | null;
-    const currentTarget = e.currentTarget as HTMLElement | null;
-
-    if (target?.closest(ignoreSelector)) return;
-    if (axis === 'x' && hasHorizontalScrollableAncestor(target, currentTarget)) return;
+  function startSession(
+    mode: 'touch' | 'mouse',
+    clientX: number,
+    clientY: number,
+    target: HTMLElement | null,
+    currentTarget: HTMLElement | null,
+  ): boolean {
+    if (options.disabled?.()) return false;
+    if (target?.closest(ignoreSelector)) return false;
+    if (axis === 'x' && hasHorizontalScrollableAncestor(target, currentTarget)) return false;
 
     clearTimers();
-    pointerId = e.pointerId;
-    startX = e.clientX;
-    startY = e.clientY;
-    startTime = performance.now();
-    lockedAxis = null;
+    detachActiveListeners();
+
     active = true;
+    activeMode = mode;
+    startX = clientX;
+    startY = clientY;
+    lastX = clientX;
+    lastY = clientY;
+    const now = performance.now();
+    prevSampleDelta = 0;
+    prevSampleTime = now;
+    currSampleDelta = 0;
+    currSampleTime = now;
+    lockedAxis = null;
     isDragging.value = false;
     isSettling.value = false;
     didSwipe.value = false;
     offset.value = 0;
     swipeDirection.value = 0;
+    return true;
   }
 
-  function onPointerMove(e: PointerEvent) {
-    if (!active || e.pointerId !== pointerId) return;
+  function updateMove(clientX: number, clientY: number, nativeEvent: Event) {
+    if (!active) return;
 
-    const dx = e.clientX - startX;
-    const dy = e.clientY - startY;
+    const claimable = nativeEvent as unknown as ClaimableEvent;
+    if (claimable.__echoSwipeClaimedAxis === axis && !lockedAxis) {
+      // A nested inner swipe handler on the same axis already claimed this gesture
+      cancelWithoutTrigger();
+      return;
+    }
+
+    lastX = clientX;
+    lastY = clientY;
+    const dx = clientX - startX;
+    const dy = clientY - startY;
     const absX = Math.abs(dx);
     const absY = Math.abs(dy);
 
     if (!lockedAxis) {
-      if (absX < 8 && absY < 8) return;
+      if (absX < 6 && absY < 6) return;
       if (axis === 'x') {
-        if (absX > absY * 1.18) {
+        // Natural thumb-friendly angle tolerance (~48 deg): horizontal wins unless clearly vertical
+        if (absX >= absY * 0.88) {
           lockedAxis = 'x';
           isDragging.value = true;
-          const el = e.currentTarget as HTMLElement | null;
-          if (el?.setPointerCapture) {
-            try {
-              el.setPointerCapture(e.pointerId);
-              capturedEl = el;
-            } catch {
-              // ignore synthetic pointer capture errors
-            }
-          }
         } else {
-          // Vertical scroll wins — release gesture cleanly
-          active = false;
-          pointerId = null;
+          cancelWithoutTrigger();
           return;
         }
       } else {
-        if (absY > absX * 1.18) {
+        if (absY >= absX * 1.05) {
+          // For downward-only dismiss gestures, release immediately if user scrolls upward
+          if (dy < 0 && options.canSwipeNegative && !options.canSwipeNegative()) {
+            cancelWithoutTrigger();
+            return;
+          }
           lockedAxis = 'y';
           isDragging.value = true;
-          const el = e.currentTarget as HTMLElement | null;
-          if (el?.setPointerCapture) {
-            try {
-              el.setPointerCapture(e.pointerId);
-              capturedEl = el;
-            } catch {
-              // ignore
-            }
-          }
         } else {
-          active = false;
-          pointerId = null;
+          cancelWithoutTrigger();
           return;
         }
       }
     }
 
+    // Claim axis and block native scroll hijack so slow drags stay 100% smooth on Android WebView
+    claimable.__echoSwipeClaimedAxis = axis;
+    if (nativeEvent.cancelable) {
+      nativeEvent.preventDefault();
+    }
+
     const rawDelta = axis === 'x' ? dx : dy;
-    // For vertical dismiss gestures, allow only downward if negative isn't enabled
-    const damped = applyDamping(rawDelta);
-    offset.value = damped;
+    const now = performance.now();
+    if (now - currSampleTime >= 16) {
+      prevSampleDelta = currSampleDelta;
+      prevSampleTime = currSampleTime;
+      currSampleDelta = rawDelta;
+      currSampleTime = now;
+    }
+
+    offset.value = applyDamping(rawDelta);
     swipeDirection.value = rawDelta > 4 ? 1 : rawDelta < -4 ? -1 : 0;
 
-    if (Math.abs(rawDelta) > 10) {
+    if (Math.abs(rawDelta) > 8) {
       didSwipe.value = true;
-      if (e.cancelable) e.preventDefault();
     }
   }
 
-  function finishGesture(e?: PointerEvent) {
+  function cancelWithoutTrigger() {
+    detachActiveListeners();
+    active = false;
+    activeMode = null;
+    activeTouchId = null;
+    lockedAxis = null;
+    isDragging.value = false;
+    offset.value = 0;
+    swipeDirection.value = 0;
+  }
+
+  function finishSession(endX: number, endY: number) {
     if (!active) return;
-    if (e && pointerId !== null && e.pointerId !== pointerId) return;
 
     const wasDragging = isDragging.value;
-    const rawDelta = e
-      ? axis === 'x'
-        ? e.clientX - startX
-        : e.clientY - startY
-      : offset.value;
-    const elapsed = Math.max(1, performance.now() - startTime);
-    const velocity = Math.abs(rawDelta) / elapsed;
+    const rawDelta = axis === 'x' ? endX - startX : endY - startY;
+    const now = performance.now();
+    // Instantaneous release velocity over recent movement window (~16-120ms)
+    const dt = Math.max(12, now - prevSampleTime);
+    const instVelocity = Math.abs(rawDelta - prevSampleDelta) / dt;
+    const sameDirAsRecent =
+      Math.sign(rawDelta - prevSampleDelta) === Math.sign(rawDelta) ||
+      Math.abs(rawDelta - prevSampleDelta) < 2;
 
-    if (capturedEl && pointerId !== null) {
-      try {
-        if (capturedEl.hasPointerCapture?.(pointerId)) {
-          capturedEl.releasePointerCapture(pointerId);
-        }
-      } catch {
-        // ignore
-      }
-      capturedEl = null;
-    }
-
+    detachActiveListeners();
     active = false;
-    pointerId = null;
+    activeMode = null;
+    activeTouchId = null;
     lockedAxis = null;
     isDragging.value = false;
 
     if (wasDragging) {
       const triggered =
         Math.abs(rawDelta) >= threshold ||
-        (Math.abs(rawDelta) >= 26 && velocity >= velocityThreshold);
+        (sameDirAsRecent && Math.abs(rawDelta) >= 18 && instVelocity >= velocityThreshold);
 
       if (triggered) {
         if (rawDelta < 0 && (!options.canSwipeNegative || options.canSwipeNegative())) {
@@ -217,8 +269,86 @@ export function useSwipeGesture(options: SwipeGestureOptions = {}) {
       if (swipeResetTimer) clearTimeout(swipeResetTimer);
       swipeResetTimer = setTimeout(() => {
         didSwipe.value = false;
-      }, 120);
+      }, 150);
     }
+  }
+
+  function findActiveTouch(list: TouchList): Touch | null {
+    for (let i = 0; i < list.length; i++) {
+      if (list[i].identifier === activeTouchId) return list[i];
+    }
+    return null;
+  }
+
+  function onNativeTouchMove(e: TouchEvent) {
+    if (!active || activeMode !== 'touch') return;
+    const t = findActiveTouch(e.touches);
+    if (!t) return;
+    updateMove(t.clientX, t.clientY, e);
+  }
+
+  function onNativeTouchEnd(e: TouchEvent) {
+    if (!active || activeMode !== 'touch') return;
+    const t = findActiveTouch(e.changedTouches);
+    if (!t) return;
+    lastTouchEndAt = performance.now();
+    finishSession(t.clientX, t.clientY);
+  }
+
+  function onNativeTouchCancel() {
+    if (!active || activeMode !== 'touch') return;
+    lastTouchEndAt = performance.now();
+    // Even if WebView cancels, evaluate last known drag distance so user swipe isn't dropped!
+    finishSession(lastX, lastY);
+  }
+
+  function onTouchStart(e: TouchEvent) {
+    if (e.touches.length !== 1) {
+      if (active) cancelWithoutTrigger();
+      return;
+    }
+    const t = e.touches[0];
+    const currentTarget = e.currentTarget as HTMLElement | null;
+    if (!startSession('touch', t.clientX, t.clientY, e.target as HTMLElement | null, currentTarget)) {
+      return;
+    }
+    activeTouchId = t.identifier;
+    if (currentTarget) {
+      boundEl = currentTarget;
+      // Non-passive touchmove is REQUIRED on Android WebView to reliably prevent scroll hijacking!
+      currentTarget.addEventListener('touchmove', onNativeTouchMove, { passive: false });
+      currentTarget.addEventListener('touchend', onNativeTouchEnd, { passive: true });
+      currentTarget.addEventListener('touchcancel', onNativeTouchCancel, { passive: true });
+    }
+  }
+
+  function onWindowMouseMove(e: MouseEvent) {
+    if (!active || activeMode !== 'mouse') return;
+    updateMove(e.clientX, e.clientY, e);
+  }
+
+  function onWindowMouseUp(e: MouseEvent) {
+    if (!active || activeMode !== 'mouse') return;
+    finishSession(e.clientX, e.clientY);
+  }
+
+  function onMouseDown(e: MouseEvent) {
+    if (e.button !== 0) return;
+    // Ignore synthesized mouse events right after touch interaction
+    if (performance.now() - lastTouchEndAt < 500) return;
+    if (
+      !startSession(
+        'mouse',
+        e.clientX,
+        e.clientY,
+        e.target as HTMLElement | null,
+        e.currentTarget as HTMLElement | null,
+      )
+    ) {
+      return;
+    }
+    window.addEventListener('mousemove', onWindowMouseMove);
+    window.addEventListener('mouseup', onWindowMouseUp);
   }
 
   function onClickCapture(e: MouseEvent) {
@@ -235,11 +365,8 @@ export function useSwipeGesture(options: SwipeGestureOptions = {}) {
     swipeDirection,
     didSwipe,
     handlers: {
-      onPointerdown: onPointerDown,
-      onPointermove: onPointerMove,
-      onPointerup: finishGesture,
-      onPointercancel: finishGesture,
-      onLostpointercapture: finishGesture,
+      onTouchstart: onTouchStart,
+      onMousedown: onMouseDown,
       onClickCapture,
     },
   };

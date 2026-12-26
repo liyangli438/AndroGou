@@ -132,9 +132,9 @@ function switchTab(tab: SearchTabId) {
 
 const resultsSwipe = useSwipeGesture({
   axis: 'x',
-  threshold: 52,
-  velocityThreshold: 0.34,
-  maxOffset: 100,
+  threshold: 42,
+  velocityThreshold: 0.22,
+  maxOffset: 115,
   ignoreSelector: 'input, textarea, select, [data-search-no-swipe]',
   disabled: () => !hasSearched.value || sheetOpen.value,
   canSwipeNegative: () => activeTabIndex.value < SEARCH_TABS.length - 1,

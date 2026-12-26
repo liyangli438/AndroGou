@@ -80,9 +80,9 @@ const hasBlockingOverlay = computed(
 
 const mainSwipe = useSwipeGesture({
   axis: 'x',
-  threshold: 58,
-  velocityThreshold: 0.36,
-  maxOffset: 110,
+  threshold: 44,
+  velocityThreshold: 0.22,
+  maxOffset: 120,
   disabled: () => hasBlockingOverlay.value,
   canSwipeNegative: () => isRootTabRoute.value && activeTabIndex.value < tabs.length - 1,
   canSwipePositive: () =>

@@ -147,9 +147,9 @@ function handleFmPrev() {
 
 const fmStageSwipe = useSwipeGesture({
   axis: 'x',
-  threshold: 48,
-  velocityThreshold: 0.34,
-  maxOffset: 90,
+  threshold: 38,
+  velocityThreshold: 0.22,
+  maxOffset: 96,
   ignoreSelector: 'input, textarea, select, [data-fm-no-swipe]',
   onSwipeNegative: () => handleFmNext(),
   onSwipePositive: () => handleFmPrev(),

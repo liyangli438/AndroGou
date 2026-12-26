@@ -69,10 +69,18 @@ const frozenSlots = ref<{ prev: Track | null; current: Track | null; next: Track
   null,
 );
 
-let discPointerId: number | null = null;
+let discActive = false;
+let discMode: 'touch' | 'mouse' | null = null;
+let discTouchId: number | null = null;
+let discBoundEl: HTMLElement | null = null;
+let discLastTouchEndAt = 0;
 let discStartX = 0;
 let discStartY = 0;
-let discStartTime = 0;
+let discLastX = 0;
+let discPrevDx = 0;
+let discPrevTime = 0;
+let discCurrDx = 0;
+let discCurrTime = 0;
 let discAxisLocked: 'x' | 'y' | null = null;
 let discAnimTimer: ReturnType<typeof setTimeout> | null = null;
 let discSwipeResetTimer: ReturnType<typeof setTimeout> | null = null;
@@ -164,80 +172,98 @@ function triggerCarouselSwitch(direction: -1 | 1, useExactAdjacent = true) {
   }, 380);
 }
 
-function onDiscPointerDown(e: PointerEvent) {
-  if (viewTab.value !== 'cover' || isDiscAnimating.value) return;
-  if (e.pointerType === 'mouse' && e.button !== 0) return;
+function detachDiscListeners() {
+  if (discBoundEl) {
+    discBoundEl.removeEventListener('touchmove', onDiscNativeTouchMove);
+    discBoundEl.removeEventListener('touchend', onDiscNativeTouchEnd);
+    discBoundEl.removeEventListener('touchcancel', onDiscNativeTouchCancel);
+    discBoundEl = null;
+  }
+  window.removeEventListener('mousemove', onDiscWindowMouseMove);
+  window.removeEventListener('mouseup', onDiscWindowMouseUp);
+}
 
+function beginDiscGesture(mode: 'touch' | 'mouse', clientX: number, clientY: number) {
   measureStageWidth();
-  discPointerId = e.pointerId;
-  discStartX = e.clientX;
-  discStartY = e.clientY;
-  discStartTime = performance.now();
+  detachDiscListeners();
+  discActive = true;
+  discMode = mode;
+  discStartX = clientX;
+  discStartY = clientY;
+  discLastX = clientX;
+  const now = performance.now();
+  discPrevDx = 0;
+  discPrevTime = now;
+  discCurrDx = 0;
+  discCurrTime = now;
   discAxisLocked = null;
   isDiscDragging.value = false;
   didDiscSwipe.value = false;
 }
 
-function onDiscPointerMove(e: PointerEvent) {
-  if (discPointerId === null || e.pointerId !== discPointerId) return;
+function moveDiscGesture(clientX: number, clientY: number, nativeEvent: Event) {
+  if (!discActive) return;
 
-  const dx = e.clientX - discStartX;
-  const dy = e.clientY - discStartY;
+  discLastX = clientX;
+  const dx = clientX - discStartX;
+  const dy = clientY - discStartY;
   const absX = Math.abs(dx);
   const absY = Math.abs(dy);
 
   if (!discAxisLocked) {
-    if (absX < 8 && absY < 8) return;
-    if (absX > absY * 1.15) {
+    if (absX < 6 && absY < 6) return;
+    if (absX >= absY * 0.88) {
       discAxisLocked = 'x';
       isDiscDragging.value = true;
-      const el = e.currentTarget as HTMLElement | null;
-      try {
-        el?.setPointerCapture?.(e.pointerId);
-      } catch {
-        // ignore
-      }
     } else {
       discAxisLocked = 'y';
-      discPointerId = null;
+      detachDiscListeners();
+      discActive = false;
+      discMode = null;
+      discTouchId = null;
       return;
     }
   }
 
   if (discAxisLocked === 'x') {
+    if (nativeEvent.cancelable) nativeEvent.preventDefault();
+    const now = performance.now();
+    if (now - discCurrTime >= 16) {
+      discPrevDx = discCurrDx;
+      discPrevTime = discCurrTime;
+      discCurrDx = dx;
+      discCurrTime = now;
+    }
     const maxDrag = stageWidth.value * 0.96;
     dragPx.value = Math.max(-maxDrag, Math.min(maxDrag, dx));
-    if (absX > 10) {
+    if (absX > 8) {
       didDiscSwipe.value = true;
-      if (e.cancelable) e.preventDefault();
     }
   }
 }
 
-function onDiscPointerEnd(e: PointerEvent) {
-  if (discPointerId === null || e.pointerId !== discPointerId) return;
+function endDiscGesture(endX: number) {
+  if (!discActive) return;
 
   const wasHorizontal = isDiscDragging.value;
-  const dx = e.clientX - discStartX;
-  const elapsed = Math.max(1, performance.now() - discStartTime);
-  const velocity = Math.abs(dx) / elapsed;
+  const dx = endX - discStartX;
+  const now = performance.now();
+  const dt = Math.max(12, now - discPrevTime);
+  const instVelocity = Math.abs(dx - discPrevDx) / dt;
+  const sameDir = Math.sign(dx - discPrevDx) === Math.sign(dx) || Math.abs(dx - discPrevDx) < 2;
 
-  const el = e.currentTarget as HTMLElement | null;
-  try {
-    if (el?.hasPointerCapture?.(e.pointerId)) {
-      el.releasePointerCapture(e.pointerId);
-    }
-  } catch {
-    // ignore
-  }
-
-  discPointerId = null;
+  detachDiscListeners();
+  discActive = false;
+  discMode = null;
+  discTouchId = null;
   discAxisLocked = null;
   isDiscDragging.value = false;
 
   if (wasHorizontal) {
-    const threshold = Math.min(82, stageWidth.value * 0.22);
-    const shouldSwitch = Math.abs(dx) >= threshold || (Math.abs(dx) >= 28 && velocity >= 0.36);
+    // Natural mobile threshold: ~15% screen width (~54px) on slow drag, or gentle 18px flick
+    const threshold = Math.min(58, stageWidth.value * 0.15);
+    const shouldSwitch =
+      Math.abs(dx) >= threshold || (sameDir && Math.abs(dx) >= 18 && instVelocity >= 0.22);
 
     if (shouldSwitch) {
       triggerCarouselSwitch(dx < 0 ? -1 : 1, true);
@@ -255,8 +281,68 @@ function onDiscPointerEnd(e: PointerEvent) {
     if (discSwipeResetTimer) clearTimeout(discSwipeResetTimer);
     discSwipeResetTimer = setTimeout(() => {
       didDiscSwipe.value = false;
-    }, 120);
+    }, 150);
   }
+}
+
+function findDiscTouch(list: TouchList): Touch | null {
+  for (let i = 0; i < list.length; i++) {
+    if (list[i].identifier === discTouchId) return list[i];
+  }
+  return null;
+}
+
+function onDiscNativeTouchMove(e: TouchEvent) {
+  if (!discActive || discMode !== 'touch') return;
+  const t = findDiscTouch(e.touches);
+  if (!t) return;
+  moveDiscGesture(t.clientX, t.clientY, e);
+}
+
+function onDiscNativeTouchEnd(e: TouchEvent) {
+  if (!discActive || discMode !== 'touch') return;
+  const t = findDiscTouch(e.changedTouches);
+  if (!t) return;
+  discLastTouchEndAt = performance.now();
+  endDiscGesture(t.clientX);
+}
+
+function onDiscNativeTouchCancel() {
+  if (!discActive || discMode !== 'touch') return;
+  discLastTouchEndAt = performance.now();
+  endDiscGesture(discLastX);
+}
+
+function onDiscTouchStart(e: TouchEvent) {
+  if (viewTab.value !== 'cover' || isDiscAnimating.value || e.touches.length !== 1) return;
+  const t = e.touches[0];
+  beginDiscGesture('touch', t.clientX, t.clientY);
+  discTouchId = t.identifier;
+  const el = e.currentTarget as HTMLElement | null;
+  if (el) {
+    discBoundEl = el;
+    el.addEventListener('touchmove', onDiscNativeTouchMove, { passive: false });
+    el.addEventListener('touchend', onDiscNativeTouchEnd, { passive: true });
+    el.addEventListener('touchcancel', onDiscNativeTouchCancel, { passive: true });
+  }
+}
+
+function onDiscWindowMouseMove(e: MouseEvent) {
+  if (!discActive || discMode !== 'mouse') return;
+  moveDiscGesture(e.clientX, e.clientY, e);
+}
+
+function onDiscWindowMouseUp(e: MouseEvent) {
+  if (!discActive || discMode !== 'mouse') return;
+  endDiscGesture(e.clientX);
+}
+
+function onDiscMouseDown(e: MouseEvent) {
+  if (viewTab.value !== 'cover' || isDiscAnimating.value || e.button !== 0) return;
+  if (performance.now() - discLastTouchEndAt < 500) return;
+  beginDiscGesture('mouse', e.clientX, e.clientY);
+  window.addEventListener('mousemove', onDiscWindowMouseMove);
+  window.addEventListener('mouseup', onDiscWindowMouseUp);
 }
 
 function handlePrevTrack() {
@@ -399,6 +485,7 @@ onBeforeUnmount(() => {
   if (rafId !== null) cancelAnimationFrame(rafId);
   if (discAnimTimer) clearTimeout(discAnimTimer);
   if (discSwipeResetTimer) clearTimeout(discSwipeResetTimer);
+  detachDiscListeners();
   stopDanmakuScheduler();
 });
 
@@ -694,11 +781,8 @@ watch(
                 ref="discStageRef"
                 class="relative -mx-6 w-[calc(100%+3rem)] h-[288px] sm:h-[308px] flex items-center select-none touch-pan-y shrink-0"
                 style="overflow-x: clip; overflow-y: visible"
-                @pointerdown="onDiscPointerDown"
-                @pointermove="onDiscPointerMove"
-                @pointerup="onDiscPointerEnd"
-                @pointercancel="onDiscPointerEnd"
-                @lostpointercapture="onDiscPointerEnd"
+                @touchstart="onDiscTouchStart"
+                @mousedown="onDiscMouseDown"
               >
                 <!-- 3-Slot Track Rail (Prev | Current | Next) -->
                 <div

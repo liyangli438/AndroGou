@@ -147,9 +147,9 @@ const sortedHistoryTracks = computed(() =>
 // Swipe left/right across 歌单 <-> 本地 <-> 历史, seamlessly bridging to 首页 / 设置 at edges
 const libSwipe = useSwipeGesture({
   axis: 'x',
-  threshold: 54,
-  velocityThreshold: 0.35,
-  maxOffset: 100,
+  threshold: 42,
+  velocityThreshold: 0.22,
+  maxOffset: 115,
   ignoreSelector: 'input, textarea, select, [data-lib-no-swipe]',
   disabled: () => sheetOpen.value || showImportModal.value,
   canSwipeNegative: () => true,
